@@ -13,6 +13,8 @@
 projectFilter() {
     local filterTags match tag tags
 
+    tags=()
+
     # Exclude the default section in the INI file, which is the catch-all for
     # general config settings.
     if [[ "$1" == "default" ]]; then
@@ -32,19 +34,15 @@ projectFilter() {
 
     # Exclude projects that don't have the necessary tags
     if [[ -n "$filterTags" ]]; then
-        # Get the list of tags and split into an array
-        tags=$(getProjectConfig "$1" tags)
-        IFS=" " read -r -a tags <<< "${tags//,/ }"
+        splitTags filterTags "$filterTags"
+        getProjectTags tags "$1"
         match=false
-        filterTags=" ${filterTags//,/ } "
 
-        if [[ "${#tags[@]}" -gt 0 ]]; then
-            for tag in "${tags[@]}"; do
-                if [[ "$filterTags" == *" $tag "* ]]; then
-                    match=true
-                fi
-            done
-        fi
+        for tag in ${tags[@]+"${tags[@]}"}; do
+            if array::contains "$tag" ${filterTags[@]+"${filterTags[@]}"}; then
+                match=true
+            fi
+        done
 
         if ! $match; then
             return 2

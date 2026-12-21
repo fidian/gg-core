@@ -3,4 +3,7 @@
 # bundle" builds them into lib/bpm-libraries, which the gg loader sources
 # before the other files in lib/. See "Development" in README.md.
 . bpm
+bpm::include array
+bpm::include ini
 bpm::include parallel
+bpm::include string

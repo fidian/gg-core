@@ -1,12 +1,31 @@
 #!/usr/bin/env bash
-# Gets a configuration setting.
+# Reads the configuration files into the gg_config INI prefix. Settings are
+# in the root section, before any "[section]". Names keep their case.
+#
+# $1 - Contents of the configuration files, joined.
+#
+# Returns nothing.
+configParse() {
+    ini::parse --keep-case gg_config "${1-}"
+}
+
+
+# Gets a configuration setting. When a setting is listed more than once, the
+# last value wins.
 #
 # $1 - Configuration name.
-# $2 - Default value
+# $2 - Default value, used when the setting is not listed at all.
+#
+# Writes the value to stdout.
 getConfig() {
-    local default name
+    local values
 
-    name=$(ini-key-name "gg_config" "" "$1")
-    default=${2-}
-    echo "${!name-$default}"
+    values=()
+    ini::getAll values gg_config "" "$1"
+
+    if [[ "${#values[@]}" -gt 0 ]]; then
+        echo "${values[${#values[@]} - 1]}"
+    else
+        echo "${2-}"
+    fi
 }

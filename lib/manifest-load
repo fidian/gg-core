@@ -28,12 +28,39 @@ EOF
         fi
     done
 
-    ini-parse gg_config "$config"
-    ini-parse "gg_manifest" "[.gg/gg-core]
+    configParse "$config"
+    manifestParse "[.gg/gg-core]
 path=.gg/gg-core
 
 [.gg/manifest]
 path=.gg/manifest
 
 $(cat "$manifest")"
+}
+
+
+# Parses a manifest into the gg_manifest_ini INI prefix and lists its
+# sections, the projects, in gg_manifest. Names keep their case, so "[App]"
+# and "[app]" are two projects. A section that is listed twice is one
+# project. Keys before the first section are not a project.
+#
+# $1 - Manifest contents.
+#
+# Returns nothing.
+manifestParse() {
+    local i sections
+
+    sections=()
+    ini::parse --keep-case gg_manifest_ini "${1-}"
+    ini::get sections gg_manifest_ini
+    gg_manifest=()
+    i=0
+
+    while [[ "$i" -lt "${#sections[@]}" ]]; do
+        if [[ -n "${sections[i]}" ]]; then
+            gg_manifest[${#gg_manifest[@]}]=${sections[i]}
+        fi
+
+        i=$((i + 1))
+    done
 }

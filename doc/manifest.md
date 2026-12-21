@@ -32,7 +32,9 @@ INI Format and Keys
 
 The format is an INI file so that additional properties can be associated with each project. Section names are just identifiers and are used for display purposes only. There is a `default` section that can provide default values if the project does not list a setting, though it is of no use right now.
 
-Comments are supported with either `#` or `;` as the first character on the line.  Spaces around section names, keys and values are removed.  When a key is listed twice in a section, the last value is used.
+Comments are supported with either `#` or `;` as the first character on the line.  Spaces around section names, keys and values are removed.  When a key is listed twice in a section, the last value is used (except `tags`, below).  Section names and keys are case sensitive: `[App]` and `[app]` are two projects, and `Path=` is not `path=`.  Values are used as written: backslashes and a trailing `=` are kept.  When a section is listed twice, its settings are merged into one project.  A section with no settings at all is not a project.
+
+The file is read with the [ini] library (with `--keep-case`).
 
 A manifest is data, never code.  Section names and values are not run by a shell, so anyone may safely write one.  To keep a manifest from changing files outside the group, `gg` refuses (and reports) projects whose settings break the rules below.
 
@@ -81,6 +83,22 @@ When not specified, the default branch is cloned from the repository. Also, `gg 
 
 This setting is optional. If used alongside filtering (see the [config settings] for `filter.tags`), it marks the repository with certain labels, which can limit what repositories are acted upon by commands such as `gg sync`.
 
+Tags can be listed in two ways, and both can be used in the same project.  A `tags=` line lists several tags separated by commas (or spaces).  The key may also be repeated, as `tags=` or `tag=`, to put one tag (or a list) per line.  A project's tags are all of them together; a tag that is listed more than once counts once.  Tags are case sensitive.
+
+    [comma-list]
+    tags=tag1,tag2
+
+    [one-per-line]
+    tag=tag1
+    tag=tag2
+
+    [both]
+    tags=tag1,tag2
+    tag=tag3
+
+A project with no tags uses the tags of the `default` section, if it has any.
+
 
 [config settings]: config.md
+[ini]: https://github.com/bpm-rocks/ini
 [gg]: https://github.com/fidian/gg

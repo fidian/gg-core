@@ -3,99 +3,182 @@
 # define functions that gg-core calls by name.
 # Single-quoted scripts for "sh -c" and "bash -c" are intended (SC2016).
 # shellcheck disable=SC2016,SC2034,SC2154,SC2317,SC2329
-# Unit tests for lib/ini-parse, lib/get-config and lib/get-project-config.
+# Unit tests for manifest and config parsing (lib/manifest-load,
+# lib/get-config and lib/get-project-config), which use the ini library.
 
-iniValue() {
-    local name
-
-    name=$(ini-key-name "$1" "$2" "$3")
-    echo "${!name-UNSET}"
+test_manifestParseSectionsKeysAndValues() {
+    loadCoreLibraries
+    manifestParse $'[one]\na=1\n  b  =  two words  \n\n[two]\nc=3'
+    assertEquals "one two" "${gg_manifest[*]}"
+    assertEquals "1" "$(getProjectConfig one a)"
+    assertEquals "two words" "$(getProjectConfig one b)"
+    assertEquals "3" "$(getProjectConfig two c)"
+    assertEquals "" "$(getProjectConfig two a)"
 }
 
-test_iniParseSectionsKeysAndValues() {
+test_manifestParseSkipsComments() {
     loadCoreLibraries
-    ini-parse t $'[one]\na=1\n  b  =  two words  \n\n[two]\nc=3'
-    assertEquals "one two" "${t[*]}"
-    assertEquals "1" "$(iniValue t one a)"
-    assertEquals "two words" "$(iniValue t one b)"
-    assertEquals "3" "$(iniValue t two c)"
-    assertEquals "UNSET" "$(iniValue t two a)"
+    manifestParse $'[s]\n# a=1\n; b=2\n   # c=3\nd=4'
+    assertEquals "" "$(getProjectConfig s a)"
+    assertEquals "" "$(getProjectConfig s b)"
+    assertEquals "" "$(getProjectConfig s c)"
+    assertEquals "4" "$(getProjectConfig s d)"
 }
 
-test_iniParseSkipsComments() {
+test_manifestParseKeepsEqualsInValues() {
     loadCoreLibraries
-    ini-parse t $'[s]\n# a=1\n; b=2\n   # c=3\nd=4'
-    assertEquals "UNSET" "$(iniValue t s a)"
-    assertEquals "UNSET" "$(iniValue t s b)"
-    assertEquals "UNSET" "$(iniValue t s c)"
-    assertEquals "4" "$(iniValue t s d)"
-}
-
-test_iniParseKeepsEqualsInValues() {
-    loadCoreLibraries
-    ini-parse t $'[s]\nurl=https://example.com/?a=b'
-    assertEquals "https://example.com/?a=b" "$(iniValue t s url)"
+    manifestParse $'[s]\nurl=https://example.com/?a=b'
+    assertEquals "https://example.com/?a=b" "$(getProjectConfig s url)"
 }
 
 # Bug: "read" with IFS="=" dropped a trailing "=" from values.
-test_iniParseKeepsTrailingEquals() {
+test_manifestParseKeepsTrailingEquals() {
     loadCoreLibraries
-    ini-parse t $'[s]\ntoken=YWJjZA==\nlast=x='
-    assertEquals "YWJjZA==" "$(iniValue t s token)"
-    assertEquals "x=" "$(iniValue t s last)"
+    manifestParse $'[s]\ntoken=YWJjZA==\nlast=x='
+    assertEquals "YWJjZA==" "$(getProjectConfig s token)"
+    assertEquals "x=" "$(getProjectConfig s last)"
 }
 
 # Bug: "read" without -r removed backslashes.
-test_iniParseKeepsBackslashes() {
+test_manifestParseKeepsBackslashes() {
     loadCoreLibraries
-    ini-parse t '[s]
+    manifestParse '[s]
 path=a\b\\c'
-    assertEquals 'a\b\\c' "$(iniValue t s path)"
+    assertEquals 'a\b\\c' "$(getProjectConfig s path)"
 }
 
-test_iniParseLaterValuesOverwrite() {
+test_manifestParseLaterValuesOverwrite() {
     loadCoreLibraries
-    ini-parse t $'[s]\nk=1\nk=2'
-    assertEquals "2" "$(iniValue t s k)"
+    manifestParse $'[s]\nk=1\nk=2\n[s]\nk=3\n[t]\nk=4'
+    assertEquals "3" "$(getProjectConfig s k)"
+    assertEquals "s t" "${gg_manifest[*]}"
 }
 
-test_iniParseDoesNotRunCodeInNamesOrValues() {
+# Project names and keys keep their case.
+test_manifestParseIsCaseSensitive() {
     loadCoreLibraries
-    ini-parse t "[\$(touch $T/pwned1)\`touch $T/pwned2\`\"]
+    manifestParse $'[App]\npath=upper\nBranch=B\n[app]\npath=lower\nbranch=b'
+    assertEquals "App app" "${gg_manifest[*]}"
+    assertEquals "upper" "$(getProjectConfig App path)"
+    assertEquals "lower" "$(getProjectConfig app path)"
+    assertEquals "" "$(getProjectConfig App branch)"
+    assertEquals "b" "$(getProjectConfig app branch)"
+    assertEquals "" "$(getProjectConfig APP path)"
+}
+
+# Spaces, tabs and carriage returns (CRLF files) around names and values are
+# removed.
+test_manifestParseTrimsWhitespace() {
+    loadCoreLibraries
+    manifestParse $'\t[ s ]\r\n \tpath \t= a b \r\n'
+    assertEquals "s" "${gg_manifest[*]}"
+    assertEquals "a b" "$(getProjectConfig s path)"
+}
+
+# Keys before the first section are not a project.
+test_manifestParseRootKeysAreNotAProject() {
+    loadCoreLibraries
+    manifestParse $'k=v\n[a]\npath=a'
+    assertEquals "a" "${gg_manifest[*]}"
+    assertEquals 1 "${#gg_manifest[@]}"
+}
+
+# A section is a project once it has a setting. A section with no settings
+# at all (only a "[name]" line) is not listed.
+test_manifestParseSkipsSectionsWithoutSettings() {
+    loadCoreLibraries
+    manifestParse $'[empty]\n# only a comment\n[a]\npath=a\n[blank]\npath=\n[last]'
+    assertEquals "a blank" "${gg_manifest[*]}"
+}
+
+test_manifestParseDoesNotRunCodeInNamesOrValues() {
+    loadCoreLibraries
+    manifestParse "[\$(touch $T/pwned1)\`touch $T/pwned2\`\"]
 k\$(touch $T/pwned3)=\$(touch $T/pwned4)\"'
 "
     assertMissing "$T/pwned1"
     assertMissing "$T/pwned2"
     assertMissing "$T/pwned3"
     assertMissing "$T/pwned4"
-    assertEquals "\$(touch $T/pwned1)\`touch $T/pwned2\`\"" "${t[0]}"
-    assertEquals "\$(touch $T/pwned4)\"'" "$(iniValue t "${t[0]}" "k\$(touch $T/pwned3)")"
-}
-
-test_encodeStringAndKeyName() {
-    loadCoreLibraries
-    assertEquals "612d5f" "$(encode-string "a-_")"
-    assertEquals "p" "$(ini-key-name p "" "")"
-    assertEquals "p__61" "$(ini-key-name p a)"
-    assertEquals "p__61__62" "$(ini-key-name p a b)"
-}
-
-test_trim() {
-    loadCoreLibraries
-    assertEquals "a b" "$(trim $' \t a b \r\n ')"
-    assertEquals "" "$(trim "   ")"
+    assertEquals "\$(touch $T/pwned1)\`touch $T/pwned2\`\"" "${gg_manifest[0]}"
+    assertEquals "\$(touch $T/pwned4)\"'" "$(getProjectConfig "${gg_manifest[0]}" "k\$(touch $T/pwned3)")"
 }
 
 test_getConfigUsesDefault() {
     loadCoreLibraries
-    ini-parse gg_config $'parallel.jobs=4'
+    configParse $'parallel.jobs=4'
     assertEquals "4" "$(getConfig parallel.jobs 9)"
     assertEquals "9" "$(getConfig missing 9)"
 }
 
+# A setting that is listed with an empty value is not replaced by the
+# default, the last value wins, and names are case sensitive.
+test_getConfigEmptyLastAndCase() {
+    loadCoreLibraries
+    configParse $'filter.tags=\nparallel.jobs=2\nparallel.jobs=6\nParallel.Jobs=8\n[section]\nother=1'
+    assertEquals "" "$(getConfig filter.tags x)"
+    assertEquals "6" "$(getConfig parallel.jobs 9)"
+    assertEquals "9" "$(getConfig other 9)"
+}
+
+tagsOf() {
+    local tags
+
+    tags=()
+    getProjectTags tags "$1"
+    echo "${#tags[@]}:${tags[*]-}"
+}
+
+# The documented comma list, and spaces.
+test_getProjectTagsCommaList() {
+    loadCoreLibraries
+    manifestParse $'[a]\ntags=tag1,tag2\n[b]\ntags=red, blue  green,,red\n[c]\npath=c'
+    assertEquals "2:tag1 tag2" "$(tagsOf a)"
+    assertEquals "3:red blue green" "$(tagsOf b)"
+    assertEquals "0:" "$(tagsOf c)"
+}
+
+# One tag per line, with "tag=" or "tags=".
+test_getProjectTagsRepeatedLines() {
+    loadCoreLibraries
+    manifestParse $'[a]\ntag=one\ntag=two\ntag=one\n[b]\ntags=x\ntags=y'
+    assertEquals "2:one two" "$(tagsOf a)"
+    assertEquals "2:x y" "$(tagsOf b)"
+}
+
+# Both forms together: every tag, once, keys in the order they first appear.
+test_getProjectTagsMixedForms() {
+    loadCoreLibraries
+    manifestParse $'[a]\ntags=red,blue\ntag=green\ntags=blue,pink\ntag=red\n[a]\ntag=last'
+    assertEquals "5:red blue pink green last" "$(tagsOf a)"
+}
+
+# Tags are case sensitive, "Tags=" is another key, and a project without
+# tags uses the default section's.
+test_getProjectTagsCaseAndDefault() {
+    loadCoreLibraries
+    manifestParse $'[default]\ntags=common\n[a]\nTags=X\ntag=Y\n[b]\npath=b'
+    assertEquals "1:Y" "$(tagsOf a)"
+    assertEquals "1:common" "$(tagsOf b)"
+}
+
+test_projectFilterUsesEveryTagForm() {
+    loadCoreLibraries
+    manifestParse $'[a]\ntags=red,blue\n[b]\ntag=green\ntag=pink\n[c]\ntags=Red'
+    GG_FILTER_TAGS=pink
+    projectFilter a && fail "a has no pink"
+    projectFilter b || fail "b has pink on its second tag line"
+    GG_FILTER_TAGS="red, yellow"
+    projectFilter a || fail "a has red"
+    projectFilter c && fail "tags are case sensitive"
+    GG_FILTER_TAGS=","
+    projectFilter a && fail "an empty filter list matches nothing"
+    true
+}
+
 test_getProjectConfigFallsBackToDefaultSection() {
     loadCoreLibraries
-    ini-parse gg_manifest $'[default]\nbranch=main\n\n[p]\npath=p\n\n[q]\nbranch=dev'
+    manifestParse $'[default]\nbranch=main\n\n[p]\npath=p\n\n[q]\nbranch=dev'
     assertEquals "main" "$(getProjectConfig p branch)"
     assertEquals "dev" "$(getProjectConfig q branch)"
     assertEquals "" "$(getProjectConfig q path)"
@@ -120,4 +203,31 @@ test_manifestLoadReportsMissingManifest() {
     run manifestLoad
     assertEquals 1 "$result"
     assertContains "$output" "Manifest file is missing"
+}
+
+# The example in doc/config.md.
+test_projectFilterConfigDocExample() {
+    local p
+
+    loadCoreLibraries
+    manifestParse $'[project1]\ntags=yellow,red,blue,green\n[project2]\ntags=red,pink\n[project3]\ntags=yellow black orange\n[project4]\ntag=black\ntag=white'
+
+    picked() {
+        local list
+
+        list=""
+        GG_FILTER_TAGS=$1
+
+        for p in project1 project2 project3 project4; do
+            if projectFilter "$p"; then
+                list="$list $p"
+            fi
+        done
+
+        echo "${list# }"
+    }
+
+    assertEquals "project1 project3" "$(picked yellow)"
+    assertEquals "project1 project2 project3" "$(picked "green pink orange")"
+    assertEquals "project3 project4" "$(picked black,purple)"
 }

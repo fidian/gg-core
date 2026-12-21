@@ -22,8 +22,8 @@ How it works
 
 `gg init` clones this repository into `.gg/gg-core` of the group folder.  Every time `gg` runs, it sources each file in `lib/` and `commands/` that starts with `#!`, then loads the [manifest] and runs the command.  `gg sync` and `gg pull` update `.gg/gg-core` from this repository's `master` branch, so changes here reach every group the next time it is synchronized.
 
-* `lib/` - helper functions: INI parsing, configuration, project iteration and filtering, and path checks.
-* `lib/bpm-libraries` - libraries from [bpm], built into one file (see [Development](#development)). It sorts before the other files in `lib/`, so the loader defines these functions first. gg-core uses [parallel] to run a command in many repositories at once.
+* `lib/` - helper functions: reading the manifest and configuration, project iteration and filtering, and path checks.
+* `lib/bpm-libraries` - libraries from [bpm], built into one file (see [Development](#development)). It sorts before the other files in `lib/`, so the loader defines these functions first. gg-core uses [ini] to read the manifest and config files, [string] and [array] for tag lists, and [parallel] to run a command in many repositories at once.
 * `commands/` - one file per command.  Each calls `commandAdd NAME FUNCTION` and defines `FUNCTIONHelp` for `gg help`.
 * `lib/min-version-check` - stops with a message when the [gg] loader is too old.
 
@@ -61,4 +61,7 @@ This project is licensed under the [MIT License](LICENSE.md).
 [bpm]: https://github.com/bpm-rocks/bpm
 [gg]: https://github.com/fidian/gg
 [manifest]: doc/manifest.md
+[array]: https://github.com/bpm-rocks/array
+[ini]: https://github.com/bpm-rocks/ini
 [parallel]: https://github.com/bpm-rocks/parallel
+[string]: https://github.com/bpm-rocks/string

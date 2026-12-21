@@ -106,7 +106,7 @@ test_projectPathIsSafeRejectsSymlinks() {
 
 test_getProjectPath() {
     loadCoreLibraries
-    ini-parse gg_manifest $'[good]\npath=good\n\n[bad]\npath=../bad\n\n[none]\nremote=x'
+    manifestParse $'[good]\npath=good\n\n[bad]\npath=../bad\n\n[none]\nremote=x'
     run getProjectPath good
     assertEquals 0 "$result"
     assertEquals "good" "$output"
@@ -121,7 +121,7 @@ test_getProjectPath() {
 
 test_projectFilterSetsAndTags() {
     loadCoreLibraries
-    ini-parse gg_manifest $'[a]\ntags=red, blue\n\n[b]\ntags=green\n\n[c]\npath=c'
+    manifestParse $'[a]\ntags=red, blue\n\n[b]\ntags=green\n\n[c]\npath=c'
     projectFilter default && fail "default section must be skipped"
     projectFilter .gg/gg-core || fail "all includes tools"
     projectFilter a || fail "all includes projects"
@@ -143,7 +143,7 @@ test_projectFilterSetsAndTags() {
 
 test_projectForEachPassesArgumentsAndName() {
     loadCoreLibraries
-    ini-parse gg_manifest $'[one]\n\n[two words]'
+    manifestParse $'[one]\nk=1\n\n[two words]\nk=1'
     eachCommand() {
         echo "[$1] [$2] [$3]"
     }
@@ -159,11 +159,14 @@ test_projectForEachPassesArgumentsAndName() {
 # quoting, so a section name could run code.
 test_projectForEachDoesNotRunCodeInProjectNames() {
     loadCoreLibraries
-    ini-parse gg_manifest "[x\$(touch $T/pwned1)]
+    manifestParse "[x\$(touch $T/pwned1)]
+k=1
 
 [y\"; touch $T/pwned2; \"]
+k=1
 
-[z\`touch $T/pwned3\`]"
+[z\`touch $T/pwned3\`]
+k=1"
     eachCommand() {
         echo "project: $1"
     }
@@ -180,7 +183,7 @@ test_projectForEachDoesNotRunCodeInProjectNames() {
 # always exited with 0.
 test_projectForEachReturnsNumberOfFailures() {
     loadCoreLibraries
-    ini-parse gg_manifest $'[a]\n\n[b]\n\n[c]'
+    manifestParse $'[a]\nk=1\n\n[b]\nk=1\n\n[c]\nk=1'
     eachCommand() {
         echo "ran $1"
         [[ "$1" == "b" ]]
@@ -194,7 +197,7 @@ test_projectForEachReturnsNumberOfFailures() {
 
 test_projectForEachCountsFailures() {
     loadCoreLibraries
-    ini-parse gg_manifest $'[a]\n\n[b]\n\n[c]\n\n[d]\n\n[e]'
+    manifestParse $'[a]\nk=1\n\n[b]\nk=1\n\n[c]\nk=1\n\n[d]\nk=1\n\n[e]\nk=1'
     eachCommand() {
         case "$1" in
             b) exit 1 ;;
@@ -217,10 +220,10 @@ test_projectForEachCountsMoreThan127Failures() {
     manifest=""
 
     for i in $(seq 1 130); do
-        manifest="${manifest}[p$i]"$'\n\n'
+        manifest="${manifest}[p$i]"$'\nk=1\n\n'
     done
 
-    ini-parse gg_manifest "$manifest"
+    manifestParse "$manifest"
     eachCommand() {
         return 1
     }
@@ -254,7 +257,7 @@ test_projectForEachWorksWithErrexit() {
 
 test_projectForEachRunsAllJobsWithOneAtATime() {
     loadCoreLibraries
-    ini-parse gg_manifest $'[1]\n\n[2]\n\n[3]'
+    manifestParse $'[1]\nk=1\n\n[2]\nk=1\n\n[3]\nk=1'
     eachCommand() {
         echo "$1" >> "$T/out"
     }
@@ -267,7 +270,7 @@ test_projectForEachRunsAllJobsWithOneAtATime() {
 # The output of each project is written all at once, after it finishes.
 test_projectForEachGroupsOutputPerProject() {
     loadCoreLibraries
-    ini-parse gg_manifest $'[a]\n\n[b]\n\n[c]'
+    manifestParse $'[a]\nk=1\n\n[b]\nk=1\n\n[c]\nk=1'
     eachCommand() {
         echo "$1 start"
         sleep 1
@@ -287,7 +290,7 @@ test_projectForEachGroupsOutputPerProject() {
 # The PARALLEL_JOBS setting must not stay behind after projectForEach.
 test_projectForEachKeepsParallelJobsLocal() {
     loadCoreLibraries
-    ini-parse gg_manifest $'[a]'
+    manifestParse $'[a]\nk=1'
     eachCommand() {
         echo "jobs: $PARALLEL_JOBS"
     }
@@ -304,7 +307,7 @@ test_projectForEachKeepsParallelJobsLocal() {
 # instead of reading it, so it was never restored.
 test_projectForEachRestoresIntTrap() {
     loadCoreLibraries
-    ini-parse gg_manifest $'[a]'
+    manifestParse $'[a]\nk=1'
     eachCommand() {
         true
     }
@@ -327,7 +330,7 @@ test_projectForEachRestoresIntTrap() {
 test_parallelJobs() {
     loadCoreLibraries
     assertEquals "" "$(parallelJobs)"
-    ini-parse gg_config $'parallel.jobs=3'
+    configParse $'parallel.jobs=3'
     assertEquals 3 "$(parallelJobs)"
     GG_PARALLEL_JOBS=7
     assertEquals 7 "$(parallelJobs)"

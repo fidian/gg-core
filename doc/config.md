@@ -33,16 +33,22 @@ Example Manifest (omitting the remote and path):
     [project3]
     tags=yellow black orange
 
+    [project4]
+    tag=black
+    tag=white
+
+A project's tags come from all of its `tags=` and `tag=` lines (see the [manifest](manifest.md#tags)).
+
 Examples:
 
-    # Synchronizes just project1 and project2
+    # Synchronizes project1 and project3
     GG_FILTER_TAGS=yellow gg sync
 
-    # Synchronizes all three
+    # Synchronizes project1, project2 and project3
     GG_FILTER_TAGS="green pink orange" gg sync
 
-    # Synchronizes just project 3
-    GG_FILTER_TAGS=black,purple,white gg sync
+    # Synchronizes project3 and project4
+    GG_FILTER_TAGS=black,purple gg sync
 
 
 `parallel.jobs`
@@ -55,7 +61,7 @@ Examples:
 
 This controls how many `git` operations can execute simultaneously for commands like `sync` or `status`. If you have a lot of repositories, you might want to increase this number. gg passes it to the [parallel](https://github.com/bpm-rocks/parallel) library as `PARALLEL_JOBS`; setting `PARALLEL_JOBS` yourself has no effect.
 
-Example `~/.ggconfig` or `.gg/config` (settings are listed before any `[section]`):
+Example `~/.ggconfig` or `.gg/config` (settings are listed before any `[section]`; names are case sensitive, and when a setting is listed more than once the last one wins, so `.gg/config` overrides `~/.ggconfig`):
 
     parallel.jobs=10
     filter.tags=frontend,docs

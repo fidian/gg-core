@@ -12,6 +12,22 @@
 #     source: https://github.com/bpm-rocks/assign/archive/refs/tags/2.0.0.tar.gz
 #     sha256: db5b0a09f4450b266c2bd348e6e051c63c5d763e8510d3295edea938bf90fdcd
 #
+#   strict 2.0.0
+#     source: https://github.com/bpm-rocks/strict/archive/refs/tags/2.0.0.tar.gz
+#     sha256: cf31678a7e5f89c1dfb1e7cedb5af9174966318ed16e047f1efc0afab6a8e40a
+#
+#   array 2.0.0
+#     source: https://github.com/bpm-rocks/array/archive/refs/tags/2.0.0.tar.gz
+#     sha256: 0a1307ace3c2365a4773ec7f44d26913916f7f071f6d51cd87c75f2ea05d01a1
+#
+#   string 3.0.0
+#     source: https://github.com/bpm-rocks/string/archive/refs/tags/3.0.0.tar.gz
+#     sha256: 6ccd7a62432336cfc1978aa09484c913b6d1fc6089639340d373e3c05ed3fbdd
+#
+#   ini 2.2.0
+#     source: https://github.com/bpm-rocks/ini/archive/refs/tags/2.2.0.tar.gz
+#     sha256: 7676d84a5efc36fed5c8009fabe63f767e6da2a0bb5159f12598d3fffdfa6aa5
+#
 #   parallel 2.0.1
 #     source: https://github.com/bpm-rocks/parallel/archive/refs/tags/2.0.1.tar.gz
 #     sha256: e0137a12e45635583a4e702bfd8b783abaca1bff35c98cbdce0260affb4330b1
@@ -401,6 +417,1457 @@ assign::value() {
     unset -v "$1"
     printf -v "$1" '%s' "${2-}"
 }
+
+# --- bpm bundle: strict 2.0.0, libstrict ---
+#!/usr/bin/env bash
+
+# This library needs "assign" (assign::value), listed in bpm.ini.
+# bpm::include and bpm bundle load it first.
+
+# Check if errors are ignored. Be careful, calling this function inside of
+# a conditional will completely change the answer.
+#
+# $1 - Result should be placed in this variable.
+#
+# The value that's stored in the variable named by `$1` will be one of these
+# values:
+#
+# * `true` - Errors are honored.
+# * `false` - Errors are not honored.
+#
+# By "honored", it means that the program should terminate when `set -eE` is
+# enabled. Bash 3.2 always reports `true`.
+#
+# Examples
+#
+#   strict::checkErrorsHonored honored
+#   echo "$honored"  # true, unless this code is inside a conditional
+#
+#   # Using ||, &&, or any other conditional changes the context.
+#   strict::checkErrorsHonored honored || :
+#   echo "$honored"  # false
+#
+# Returns nothing.
+strict::checkErrorsHonored() {
+    local result
+
+    result="$(
+        # Subshells are used to help avoid cleanup.
+        set +eE
+        trap - ERR
+
+        checkIfIgnored() {
+            (
+                set -eE
+                false
+                true
+            )
+        }
+
+        checkIfIgnored
+
+        # Calling checkIfIgnored in a conditional would change the answer.
+        # shellcheck disable=SC2181
+        if [[ $? -eq 0 ]]; then
+            echo false
+        else
+            echo true
+        fi
+    )"
+
+    local "$1" && assign::value "$1" "$result"
+}
+
+
+# Turns off strict mode.
+#
+# Examples
+#
+#   # Turn on strict mode
+#   strict::mode
+#
+#   # Turn off strict mode
+#   strict::disable
+#
+# Returns nothing.
+strict::disable() {
+    set +eEu +o pipefail
+    shopt -u extdebug
+    trap - ERR
+
+    #: This is the default IFS
+    IFS=$' \t\n'
+}
+
+
+# The ERR trap calls this function to report on the error location
+# right before dying.  See `strict::mode` for further details.
+#
+# $1 - Status from failed command.
+#
+# Example
+#
+#   # This sets the error trap.
+#   strict::mode
+#
+#   # Cause an error
+#   ls some-file-that-is-not-there
+#   # This calls the ERR trap, passing 2 as the status code.
+#
+# Returns nothing.
+strict::failure() {
+    # These must be read by the first command. Every later command changes
+    # them, and Bash 5.1 and newer also change BASH_COMMAND when entering a
+    # subshell.
+    local failedCommand=$BASH_COMMAND pipeStatus=("${PIPESTATUS[@]}")
+
+    # The subshell keeps "set +x" and the variables from leaking.
+    (
+        set +x
+        local argsList argsLeft i nextArg
+
+        echo "Error detected - status code $1" >&2
+        echo "Command:  $failedCommand" >&2
+        echo "Location:  ${BASH_SOURCE[1]:-unknown}, line ${BASH_LINENO[0]:-unknown}" >&2
+
+        if [[ ${#pipeStatus[@]} -gt 1 ]]; then
+            echo "Pipe status: " "${pipeStatus[@]}" >&2
+        fi
+
+        i=$#
+        nextArg=$#
+
+        if [[ $i -lt ${#BASH_LINENO[@]} ]]; then
+            echo "Stack Trace:" >&2
+        else
+            echo "Stack trace is unavailable" >&2
+        fi
+
+        while [[ $i -lt ${#BASH_LINENO[@]} ]]; do
+            argsList=()
+
+            if [[ ${#BASH_ARGC[@]} -gt $i && ${#BASH_ARGV[@]} -ge $(( nextArg + BASH_ARGC[i] )) ]]; then
+                for (( argsLeft = BASH_ARGC[i]; argsLeft; --argsLeft )); do
+                    # Note: this reverses the order on purpose
+                    argsList[argsLeft]=${BASH_ARGV[nextArg]}
+                    (( nextArg ++ ))
+                done
+
+                if [[ ${#argsList[@]} -gt 0 ]]; then
+                    printf -v argsList " %q" "${argsList[@]}"
+                else
+                    argsList=""
+                fi
+
+                if [[ ${#argsList} -gt 255 ]]; then
+                    argsList=${argsList:0:250}...
+                fi
+            else
+                argsList=""
+            fi
+
+            echo "    [$i] ${FUNCNAME[i]:+${FUNCNAME[i]}(): }${BASH_SOURCE[i]}, line ${BASH_LINENO[i - 1]} -> ${FUNCNAME[i]:-${BASH_SOURCE[i]##*/}}$argsList" >&2
+            (( i ++ ))
+        done
+    )
+}
+
+
+# Enables "strict mode" for Bash, based off [unofficial bash strict mode].
+# Errors will kill the program.  Accessing undefined variables will cause
+# errors (and exit the program).  Commands in pipelines that return a non-zero
+# status code will also cause errors and kill the program.  An ERR trap is also
+# enabled that will produce a stack trace when errors happen.
+#
+# Not all errors are caught. There's an error context in Bash that ignores
+# errors, so be careful when you intend to rely on this behavior. It is only
+# here as a safety net to catch you in case of problems, not a babysitter
+# to prevent you from starting the house on fire.
+#
+# This is intended to be used at the beginning of your shell scripts in order
+# to ensure correctness in your programming.
+#
+# Examples
+#
+#   #!/usr/bin/env bash
+#   . bpm
+#   bpm::include strict
+#   strict::mode
+#
+# [unofficial bash strict mode]: http://redsymbol.net/articles/unofficial-bash-strict-mode/
+#
+# Returns nothing.
+strict::mode() {
+    set -eEu -o pipefail
+    shopt -s extdebug
+    IFS=$'\t\n'
+    trap 'strict::failure $?' ERR
+}
+
+
+# Runs a command and captures its return code, even when strict mode is
+# enabled.  The variable name you specify is set to the return code of the
+# command.
+#
+# $1   - Name of variable that should get the return value / status code.
+# $2-@ - Command and arguments to run.
+#
+# This is intended to be used along with `strict::mode`.  It helps counter
+# the newer Bash behavior where the error exit flag is suppressed in
+# specific contexts.
+#
+# Execution of a command happens in a subshell.  If you are running a function
+# with `strict::run`, please keep in mind that it can not export values
+# to the parent context for use by the caller. The command runs as a
+# background job, so in scripts its standard input is `/dev/null`.
+#
+# When the caller is already in a context where Bash ignores errors (see
+# `strict::checkErrorsHonored`), errors are also ignored inside the command.
+#
+# Example:
+#
+#   #!/usr/bin/env bash
+#   . bpm
+#   bpm::include strict
+#   strict::mode
+#
+#   strict::run result grep "some-string" /etc/some-file.cfg > /dev/null 2>&1
+#
+#   if [[ "$result" -eq 0 ]]; then
+#       echo "some-string was found"
+#   else
+#       echo "some-string was not found"
+#   fi
+#
+# Returns nothing.
+strict::run() {
+    local dest restoreErrors result
+
+    dest=${1-}
+    shift
+
+    #: Gathering current settings and traps for ERR
+    #: so we can restore them later. Only -e and -E are changed. $- can
+    #: also hold flags that "set" refuses, such as "c" from "bash -c",
+    #: "s" and "i", so it can not be passed to "set" as-is.
+    restoreErrors=$(trap -p ERR)
+
+    case "$-" in
+        *E*)
+            restoreErrors="set -E;$restoreErrors"
+            ;;
+    esac
+
+    case "$-" in
+        *e*)
+            restoreErrors="set -e;$restoreErrors"
+            ;;
+    esac
+
+    # Disabling errors only for the area around this subshell.  For once,
+    # we don't want it to exit if the subshell fails and we don't
+    # want it logging a stack trace just for this line.  We do,
+    # however, want strict mode enabled inside the subshell.
+    set +eE
+    trap - ERR
+    (
+        # Can't seem to find a safe way to pass the tests without using & and
+        # "wait". Open to ideas.
+        eval "$restoreErrors"
+        "$@" &
+        wait "$!" && return $?
+    )
+
+    result=$?
+    eval "$restoreErrors"
+
+    local "$dest" && assign::value "$dest" "$result"
+}
+
+# --- bpm bundle: array 2.0.0, libarray ---
+#!/usr/bin/env bash
+# Array functions. This file only defines functions; it needs the assign and
+# strict libraries, which are listed in bpm.ini. `bpm::include array` and
+# `bpm bundle` load them (and is) first.
+
+
+# Determines if a value is in an array.
+#
+# $1    - The value to seek in the array.
+# $2-$@ - Array elements.
+#
+# Examples
+#
+#   local index list
+#
+#   list=(one two three "four four")
+#
+#   if array::contains one "${list[@]}"; then
+#       # This one works
+#       echo "one is found"
+#   fi
+#
+#   if array::contains four "${list[@]}"; then
+#       echo "four should not be found"
+#       echo "'four four' with a space would be found"
+#   fi
+#
+# Returns true (0) if $1 is found in the list of other arguments, false (1)
+# otherwise.
+array::contains() {
+    local check needle
+
+    needle=$1
+    shift 1
+
+    for check in "$@"; do
+        if [[ "$needle" == "$check" ]]; then
+            return 0
+        fi
+    done
+
+    return 1
+}
+
+
+# Run a list of values through a filter. When the filter returns an error,
+# remove that element from the list.
+#
+# $1    - Variable name where the final list will be placed.
+# $2    - Function or command to run. Receives one argument: a single value
+#         from the list.
+# $3-$@ - List of values in the array.
+#
+# Examples
+#
+#   removeAnimals() {
+#       case "$1" in
+#           dog|cat|cow|moose)
+#               # Return failure and the elements will be removed.
+#               return 1
+#               ;;
+#       esac
+#
+#       return 0
+#   }
+#
+#   words=(a dog and a cat chased a cow)
+#   array::filter filtered removeAnimals "${words[@]}"
+#
+#   # Prints "a and a chased a". The special hyphen allows you to print an
+#   # empty array in strict mode.
+#   echo "${filtered[@]-}"
+#
+# Returns nothing. Returns false (1) without assigning anything when the
+# variable name is not a plain variable name.
+array::filter() {
+    local filter result returnCode target
+
+    target=$1
+    shift
+    filter=$1
+    shift
+    result=()
+
+    # Only allow plain variable names. assign::array refuses others too, but
+    # checking first avoids running the filter for nothing.
+    if [[ "$target" != [a-zA-Z_]* || "$target" == *[!a-zA-Z0-9_]* ]]; then
+        return 1
+    fi
+
+    while [[ $# -gt 0 ]]; do
+        strict::run returnCode "$filter" "$1"
+
+        if [[ "$returnCode" -eq 0 ]]; then
+            result[${#result[@]}]=$1
+        fi
+
+        shift
+    done
+
+    # shellcheck disable=SC2068
+    local "$target" && assign::array "$target" ${result[@]+"${result[@]}"}
+}
+
+
+# Check if a value is in an array.  If the value is found, the index within
+# the array is assigned to the destination variable and this returns true.
+# If it is not in the array, nothing is assigned and the function returns
+# an error.
+#
+# $1    - Destination value for storing the index that is found.
+# $2    - The value to seek in the array.
+# $3-$@ - Array elements.
+#
+# The destination variable is only set when the element is found.
+#
+# Examples
+#
+#   local index list
+#
+#   list=(one two three "four four")
+#
+#   if array::indexOf index one "${list[@]}"; then
+#       # This one works
+#       echo "one is found at index $index"
+#   fi
+#
+#   if array::indexOf index four "${list[@]}"; then
+#       echo "four should not be found"
+#       echo "'four four' with a space would be found"
+#       echo "\$index will not be updated"
+#   fi
+#
+# Returns success if $2 is found in the list of other arguments. Returns false
+# (1) without assigning anything when the variable name is not a plain
+# variable name.
+array::indexOf() {
+    local check index needle target
+
+    target=${1-}
+    needle=${2-}
+    shift 2
+    index=0
+
+    # The name is passed to "local" and assigned by reference, where an
+    # array subscript would be evaluated. Only allow plain variable names.
+    if [[ "$target" != [a-zA-Z_]* || "$target" == *[!a-zA-Z0-9_]* ]]; then
+        return 1
+    fi
+
+    for check in "$@"; do
+        if [[ "$needle" == "$check" ]]; then
+            local "$target" && assign::value "$target" "$index"
+
+            return 0
+        fi
+
+        index=$((index + 1))
+    done
+
+    return 1
+}
+
+
+# Join / implode an array
+#
+# $1    - Variable name to receive the joined content
+# $2    - Joiner
+# $3-$@ - Elements to join
+#
+# The joiner is used as-is; "%" and "\" in it have no special meaning.
+#
+# Returns nothing. Returns false (1) without assigning anything when the
+# variable name is not a plain variable name.
+array::join() {
+    local format joiner result target
+
+    target=${1-}
+    joiner=${2-}
+    shift
+    shift
+
+    # The name is passed to "local" and assigned by reference, where an
+    # array subscript would be evaluated. Only allow plain variable names.
+    if [[ "$target" != [a-zA-Z_]* || "$target" == *[!a-zA-Z0-9_]* ]]; then
+        return 1
+    fi
+
+    # The joiner becomes part of the printf format, so escape the
+    # characters printf treats specially. "--" stops a joiner starting with
+    # a hyphen from being read as an option.
+    format=${joiner//\\/\\\\}
+    format=${format//%/%%}
+    printf -v result -- "$format%s" "$@"
+    result=${result:${#joiner}}
+
+    local "$target" && assign::value "$target" "$result"
+}
+
+# --- bpm bundle: end of bundled libraries ---
+
+# --- bpm bundle: string 3.0.0, libstring ---
+#!/usr/bin/env bash
+# String manipulation functions. This file only defines functions; it needs the
+# assign library, which is listed in bpm.ini. `bpm::include string` and
+# `bpm bundle` load assign (and is) first.
+
+
+# Convert a string into a safely quoted string that's safe to pass around as an
+# argument.  It is unlikely that this will be necessary for most scripting
+# that's performed because one would need to use `eval` to parse this back to
+# the original value.
+#
+# $1   - Name of the environment variable that should get the result.
+# $2-@ - The value or values to escape.
+#
+# Examples
+#
+#   string::escape exampleResult one two three "four five"
+#   set | fgrep "exampleResult"
+#   # Output:
+#   # exampleResult='one two three four\ five'
+#
+# Returns nothing.
+string::escape() {
+    local escaped target
+
+    target="$1"
+    shift
+    printf -v escaped " %q" "$@" || return
+
+    local "$target" && assign::value "$target" "${escaped:1}"
+}
+
+
+# Hex decodes a string and stores the result in a variable. Any non-hex
+# characters are ignored. Only decodes when there are two hex characters together, thus a
+# hex string of "308" is decoded as simply "0" (hex 0x30) and the last "8"
+# character is ignored.
+#
+# Does not handle NULL characters; decoding stops at the first "00".
+#
+# $1 - Target variable name for the decoded string.
+# $2 - The hex encoded string to decode.
+#
+# Returns nothing.
+string::fromHex() {
+    local hex maxPos pos result
+
+    # List the characters instead of using ranges, which can match other
+    # characters in some locales.
+    hex=${2//[^0123456789abcdefABCDEF]/}
+    maxPos=$((${#hex} / 2))
+    result=""
+    pos=0
+
+    while [[ "$pos" -lt "$maxPos" ]]; do
+        result="$result\\x${hex:$pos * 2:2}"
+        pos=$((pos + 1))
+    done
+
+    # The format only contains \xHH escapes built from hex digits above.
+    # shellcheck disable=SC2059
+    printf -v result "$result"
+
+    local "${1-}" && assign::value "$1" "$result"
+}
+
+
+# Find the first index of a substring.  If not found, sets the index to -1.
+#
+# $1 - Destination variable for the index
+# $2 - Needle
+# $3 - Haystack
+#
+# Returns nothing.
+string::indexOf() {
+    local pos string
+
+    # Quote the needle so glob characters in it are matched literally.
+    string=${3%%"$2"*}
+    [[ "$string" == "$3" ]] && pos=-1 || pos=${#string}
+
+    local "${1-}" && assign::value "$1" "$pos"
+}
+
+
+# Prepend a string before each line in a variable.  Also converts all newlines
+# to Unix-style newlines in case they weren't that way before.
+#
+# $1 - Name of variable where the result will be stored.
+# $2 - Prefix string to add to the beginning of all lines.
+# $3 - The original string.
+#
+# Example:
+#
+#   printf -v lines "one\ntwo\n"
+#   # lines is three lines with nothing on the third line.
+#
+#   string::prefixLines result "Look:  " "$lines"
+#   # Result is "Look:  one\nLook:  two\nLook:  "
+#   # Even the last line is (intentionally) prefixed.
+#
+# Returns nothing.
+string::prefixLines() {
+    local output
+
+    output=${3//$'\r\n'/$'\n'}
+    output=${output//$'\r'/$'\n'}
+    output="$2$output"
+    # Quote the prefix; Bash 5.2+ replaces an unquoted "&" with the match.
+    output=${output//$'\n'/$'\n'"$2"}
+
+    local "${1-}" && assign::value "$1" "$output"
+}
+
+
+# Split a string into an array.
+#
+# $1 - Destination variable name.
+# $2 - The string to split.
+# $3 - Optional, the delimiter, defaults to a space.
+#
+# Examples
+#
+#   string::split DEST "a b c d"
+#   set | grep ^DEST=
+#   # DEST=([0]="a" [1]="b" [2]="c" [3]="d")
+#
+#   string::split DEST "one|two||three|" "|"
+#   set | grep ^DEST=
+#   # DEST=([0]="one" [1]="two" [2]="" [3]="three" [4]="")
+#
+# Returns nothing.
+string::split() {
+    local delim result str target
+
+    target=${1-}
+    str=${2-}
+    delim=${3:- }
+    result=()
+
+    # Quote the delimiter so glob characters in it are matched literally.
+    while [[ "$str" != "${str#*"$delim"}" ]]; do
+        result[${#result[@]}]=${str%%"$delim"*}
+        str=${str#*"$delim"}
+    done
+
+    result[${#result[@]}]=$str
+
+    # shellcheck disable=SC2068
+    local "$target" && assign::array "$target" ${result[@]+"${result[@]}"}
+}
+
+
+# Hex encodes a string and stores the result in a variable.
+#
+# Does not handle NULL characters. Hexadecimal is in capital letters.
+#
+# $1 - Target variable name for the hex encoded string.
+# $2 - The string to encode.
+#
+# Returns nothing.
+string::toHex() {
+    local fixed hex IFS LC_CTYPE pattern probe
+
+    IFS=$' \n' # Work around crazy array slicing bug before bash 4.0-rc1.
+    LC_CTYPE=C
+    hex=
+
+    if [[ -n "$2" ]]; then
+        pattern=${2//?/(.)}
+
+        # Match against a pattern that captures each character. No quotes here.
+        [[ "$2" =~ $pattern ]]
+
+        # Convert to arguments to printf, an escaped apostrophe + the char + a space.
+        printf -v hex "\\\\'%q " "${BASH_REMATCH[@]:1}"
+
+        # Now convert to hex. Do not add quotes to $hex.
+        eval "printf -v hex '${2//?/%02X}' $hex"
+
+        # Bytes 0x80-0xFF should become two hex digits, but Bash 3.2
+        # sign-extends them to 16 digits (FFFFFFFFFFFFFFC3) and Bash 5 with
+        # musl libc (Alpine) maps them to 0xDF80-0xDFFF (DFC3). Find out how
+        # long a high byte is here and keep only its last two digits. Bytes
+        # below 0x80 are always two digits starting with 0-7.
+        printf -v probe %02X "'"$'\xff'
+
+        if [[ "$probe" != FF ]]; then
+            fixed=
+
+            while [[ -n "$hex" ]]; do
+                if [[ "$hex" == [01234567]* ]]; then
+                    fixed=$fixed${hex:0:2}
+                    hex=${hex:2}
+                else
+                    fixed=$fixed${hex:${#probe}-2:2}
+                    hex=${hex:${#probe}}
+                fi
+            done
+
+            hex=$fixed
+        fi
+    fi
+
+    local "${1-}" && assign::value "$1" "$hex"
+}
+
+
+# Converts ASCII letters in a string to lowercase. Other bytes, including
+# letters outside ASCII such as "Ä", are left unchanged, so the result is the
+# same in every locale and every version of Bash. For Unicode case conversion,
+# use unicase::toLower from the unicase library.
+#
+# $1 - Destination variable name.
+# $2 - String to convert.
+#
+# Examples
+#
+#   string::toLower result "Hello ÄRGER"
+#   # result="hello Ärger"
+#
+# Returns nothing.
+string::toLower() {
+    local LC_ALL=C string
+
+    # With LC_ALL=C, Bash 4's conversion changes only ASCII letters, in
+    # every locale (in Turkish locales, "i" and "I" would otherwise become
+    # dotted or dotless letters).
+    if [[ "${BASH_VERSINFO[0]}" -ge 4 ]]; then
+        string=${2,,}
+    else
+        string=$2
+        string=${string//A/a}
+        string=${string//B/b}
+        string=${string//C/c}
+        string=${string//D/d}
+        string=${string//E/e}
+        string=${string//F/f}
+        string=${string//G/g}
+        string=${string//H/h}
+        string=${string//I/i}
+        string=${string//J/j}
+        string=${string//K/k}
+        string=${string//L/l}
+        string=${string//M/m}
+        string=${string//N/n}
+        string=${string//O/o}
+        string=${string//P/p}
+        string=${string//Q/q}
+        string=${string//R/r}
+        string=${string//S/s}
+        string=${string//T/t}
+        string=${string//U/u}
+        string=${string//V/v}
+        string=${string//W/w}
+        string=${string//X/x}
+        string=${string//Y/y}
+        string=${string//Z/z}
+    fi
+
+    local "${1-}" && assign::value "$1" "$string"
+}
+
+
+# Converts ASCII letters in a string to uppercase. Other bytes, including
+# letters outside ASCII such as "Ä", are left unchanged, so the result is the
+# same in every locale and every version of Bash. For Unicode case conversion,
+# use unicase::toUpper from the unicase library.
+#
+# $1 - Destination variable name.
+# $2 - String to convert.
+#
+# Examples
+#
+#   string::toUpper result "Hello ärger"
+#   # result="HELLO äRGER"
+#
+# Returns nothing.
+string::toUpper() {
+    local LC_ALL=C string
+
+    # With LC_ALL=C, Bash 4's conversion changes only ASCII letters, in
+    # every locale (in Turkish locales, "i" and "I" would otherwise become
+    # dotted or dotless letters).
+    if [[ "${BASH_VERSINFO[0]}" -ge 4 ]]; then
+        string=${2^^}
+    else
+        string=$2
+        string=${string//a/A}
+        string=${string//b/B}
+        string=${string//c/C}
+        string=${string//d/D}
+        string=${string//e/E}
+        string=${string//f/F}
+        string=${string//g/G}
+        string=${string//h/H}
+        string=${string//i/I}
+        string=${string//j/J}
+        string=${string//k/K}
+        string=${string//l/L}
+        string=${string//m/M}
+        string=${string//n/N}
+        string=${string//o/O}
+        string=${string//p/P}
+        string=${string//q/Q}
+        string=${string//r/R}
+        string=${string//s/S}
+        string=${string//t/T}
+        string=${string//u/U}
+        string=${string//v/V}
+        string=${string//w/W}
+        string=${string//x/X}
+        string=${string//y/Y}
+        string=${string//z/Z}
+    fi
+
+    local "${1-}" && assign::value "$1" "$string"
+}
+
+
+# Trim leading and trailing whitespace from a string.
+#
+# $1 - Name of variable to store trimmed string.
+# $2 - The string.
+#
+# Returns nothing.
+string::trim() {
+    local result
+
+    string::trimStrings result "$2" true true $'\r' $'\n' $'\t' " "
+
+    local "${1-}" && assign::value "$1" "$result"
+}
+
+
+# Trim strings from the front or end of a string.
+#
+# $1   - Name of destination variable.
+# $2   - The string.
+# $3   - true/false - trim front?
+# $4   - true/false - trim end?
+# $5-@ - What to trim, each as separate arguments.
+#
+# Returns nothing.
+string::trimStrings() {
+    local back current front last remove target
+
+    target=${1-}
+    current=${2-}
+    front=${3-}
+    back=${4-}
+    last=""
+    shift 4 # Remove target, string, trim front flag, trim end flag
+
+    while [[ "$current" != "$last" ]]; do
+        last=$current
+
+        # Compare the flags instead of running them as commands, and quote
+        # what to remove so glob characters are matched literally.
+        for remove in "$@"; do
+            if [[ "$front" == true ]]; then
+                current=${current/#"$remove"}
+            fi
+
+            if [[ "$back" == true ]]; then
+                current=${current/%"$remove"}
+            fi
+        done
+    done
+
+    local "$target" && assign::value "$target" "$current"
+}
+
+
+
+# --- bpm bundle: ini 2.2.0, libini ---
+#!/usr/bin/env bash
+#
+# Read INI files into memory. Needs array, assign, is and string; bpm loads
+# them first (see bpm.ini).
+
+
+# Retrieves a list of sections, list of keys, or a key's value.
+#
+# $1 - Target variable.
+# $2 - Prefix, required.
+# $3 - Section, optional. Required if you want to access a key.
+# $4 - Key name, optional
+#
+# Examples
+#
+#   # Assume the following INI file:
+#   #
+#   # [sectionName]
+#   # keyName = theValue
+#
+#   ini::parse INI "$iniFileContents"
+#   ini::get target INI
+#   set | grep ^target=
+#   # target=([0]="" [1]="SECTIONNAME")
+#
+#   ini::get target INI sectionName
+#   set | grep ^target=
+#   # target=([0]="KEYNAME")
+#
+#   ini::get target INI sectionName keyName
+#   # target="theValue"
+#
+# A key's value is a string when the key is written once and an array when
+# it is repeated. A string is written into the target without clearing it
+# first, so if the target already holds an array, the other elements stay.
+# Use `ini::getAll` or `ini::getLast` to read keys, especially keys that may
+# be repeated.
+#
+# Returns 1 if the target or prefix is not a valid variable name.
+ini::get() {
+    local keyName target value
+
+    target=${1-}
+    ini::isName "$target" || return 1
+    shift
+    ini::keyName keyName "$@" || return 1
+
+    if [[ "$#" -lt 3 ]]; then
+        if [[ -z "${!keyName+_}" ]]; then
+            value=()
+        else
+            # keyName is a checked prefix plus hex digits, so this is safe.
+            # shellcheck disable=SC1087
+            eval "value=( \${$keyName[@]+\"\${$keyName[@]}\"} )"
+        fi
+
+        local "$target" && assign::array "$target" ${value[@]+"${value[@]}"}
+    elif ! is::set "$keyName"; then
+        local "$target" && assign::value "$target" ""
+    else
+        local "$target" && assign::byRef "$target" "$keyName"
+    fi
+}
+
+
+# Retrieves every value of a key as an array, in the order they appeared.
+# A key that is written once gives an array with one value and a missing key
+# gives an empty array. The target is always replaced as a whole, so this is
+# the safe way to read keys that may be repeated, such as several `tag=`
+# lines.
+#
+# $1 - Target variable.
+# $2 - Prefix, required.
+# $3 - Section, required.
+# $4 - Key name, required.
+#
+# Examples
+#
+#   # [alpha]
+#   # tag = v1
+#   # tag = v2
+#
+#   ini::getAll tags INI alpha tag
+#   # tags=([0]="v1" [1]="v2")
+#
+#   ini::getAll tags INI alpha missing
+#   # tags=()
+#
+# Returns 1 if the target or prefix is not a valid variable name or if an
+# argument is missing.
+ini::getAll() {
+    local keyName target values
+
+    target=${1-}
+    ini::isName "$target" || return 1
+    [[ "$#" -ge 4 ]] || return 1
+    shift
+    ini::keyName keyName "$1" "$2" "$3" || return 1
+    values=()
+
+    if is::array "$keyName"; then
+        # keyName is a checked prefix plus hex digits, so this is safe.
+        # shellcheck disable=SC1087
+        eval "values=( \"\${$keyName[@]}\" )"
+    elif is::set "$keyName"; then
+        values=( "${!keyName}" )
+    fi
+
+    local "$target" && assign::array "$target" ${values[@]+"${values[@]}"}
+}
+
+
+# Retrieves the last value of a key as a string. Use this for keys that
+# should only be written once: when a key is repeated, the last one wins,
+# as in most INI readers. A missing key gives an empty string.
+#
+# $1 - Target variable.
+# $2 - Prefix, required.
+# $3 - Section, required.
+# $4 - Key name, required.
+#
+# Examples
+#
+#   # [alpha]
+#   # path = old
+#   # path = ~/src/alpha
+#
+#   ini::getLast path INI alpha path
+#   # path="~/src/alpha"
+#
+# Returns 1 if the target or prefix is not a valid variable name or if an
+# argument is missing.
+ini::getLast() {
+    local keyName target value
+
+    target=${1-}
+    ini::isName "$target" || return 1
+    [[ "$#" -ge 4 ]] || return 1
+    shift
+    ini::keyName keyName "$1" "$2" "$3" || return 1
+    value=
+
+    if is::array "$keyName"; then
+        # Lists are never sparse. Negative subscripts need Bash 4.3.
+        # shellcheck disable=SC1087
+        eval "value=\${$keyName[\${#$keyName[@]} - 1]}"
+    elif is::set "$keyName"; then
+        value=${!keyName}
+    fi
+
+    local "$target" && assign::value "$target" "$value"
+}
+
+
+# Private: Sets up a new, blank INI structure in memory.
+#
+# Hardcode the empty section name as the first entry. Required to have a
+# single element and this also initializes the values.
+#
+# $1 - Prefix, required.
+#
+# Returns nothing.
+ini::initializePrefix() {
+    local emptySection
+
+    assign::array "$1" ""
+    ini::keyName emptySection "$1" ""
+    assign::array "$emptySection"
+}
+
+
+# Private: Returns a section or key name as it is stored. Names are
+# uppercased, so they are case insensitive, unless the INI was parsed with
+# `--keep-case`. Only ASCII letters are uppercased, the same in every locale,
+# so `Ä` and `ä` stay different.
+#
+# $1 - Target variable.
+# $2 - Prefix, required. It must already be checked with ini::isName.
+# $3 - Section or key name.
+#
+# Returns nothing.
+ini::caseName() {
+    local keepCase name
+
+    keepCase=${2}_KEEP_CASE
+    name=${3-}
+
+    if [[ -z "${!keepCase-}" ]]; then
+        string::toUpper name "$name"
+    fi
+
+    local "$1" && assign::value "$1" "$name"
+}
+
+
+# Private: Checks that a caller-supplied name is a plain variable name.
+#
+# Prefixes and target variable names are used with "local", "unset",
+# indirect expansion and eval. A name with an array subscript, such as
+# "z[$(cmd)]", would run cmd, so only letters, digits and underscores are
+# allowed, and the name can not start with a digit.
+#
+# $1 - Name to check.
+#
+# Returns 0 if the name is valid, 1 otherwise.
+ini::isName() {
+    [[ "${1-}" == [a-zA-Z_]* && "${1-}" != *[!a-zA-Z0-9_]* ]]
+}
+
+
+# Encode a prefix, section and key in order to generate a safe variable name
+# for Bash. Section names and key names are case insensitive unless the INI
+# was parsed with `--keep-case` (see `ini::parse`).
+#
+# $1 - Target variable for the generated name.
+# $2 - Prefix for environment variables, required.
+# $3 - Section, optional. Required if you want to access a key.
+# $4 - Key name, optional.
+#
+# Examples
+#
+#   ini::keyName name INI sec key
+#   # name="INI_534543_4B4559"
+#
+# Returns 1 if the target or prefix is not a valid variable name.
+ini::keyName() {
+    local LC_ALL name part target
+
+    # Encode bytes, not characters, in every locale. string::toHex only sets
+    # LC_CTYPE, which LC_ALL overrides; with LC_ALL=C.UTF-8 on Bash 3.2 every
+    # character starting with the same byte got the same code, so `[ä]` and
+    # `[Ä]` were one section.
+    LC_ALL=C
+    target=${1-}
+    ini::isName "$target" || return 1
+    ini::isName "${2-}" || return 1
+    shift
+    name=$1
+
+    if [[ $# -gt 1 ]]; then
+        ini::caseName part "$1" "$2"
+        string::toHex part "$part"
+        name+="_$part"
+
+        if [[ $# -gt 2 ]]; then
+            ini::caseName part "$1" "$3"
+            string::toHex part "$part"
+            name+="_$part"
+        fi
+    fi
+
+    local "$target" && assign::value "$target" "$name"
+}
+
+
+# Parses an INI file into the environment.
+#
+# --keep-case - Optional. Keep the case of section and key names. They are
+#               stored as written and looked up exactly, so `[Alpha]` and
+#               `[alpha]` are two sections. Every function that uses this
+#               prefix follows the setting until the prefix is parsed again
+#               or removed with `ini::remove PREFIX`.
+# $1          - Prefix for environment variables that will be assigned.
+# $2          - INI file contents
+#
+# Lines starting with `#` or `;` (after leading whitespace) are comments and
+# are ignored. Comments after a value are kept as part of the value. Every
+# other line is read as it is: a backslash is an ordinary character, so
+# `path=C:\temp\` keeps both backslashes, and a line that ends with a
+# backslash is not joined with the next line. (Before 2.1.0, a backslash
+# escaped the next character and joined lines.) A key's value is everything
+# after the first `=`. Spaces around names and values are removed. The last
+# line does not need to end with a newline.
+#
+# Variables are stored in memory, encoded in hex to ensure the variable names
+# are valid variables.
+#
+#   PREFIX=(array of unencoded section names)
+#   PREFIX_SECTIONENCODED=(array of unencoded key names)
+#   PREFIX_SECTIONENCODED_KEYENCODED=value
+#
+# Duplicated section names are merged together. Duplicated keys will have their
+# values changed into an array so all of the values will be captured, in
+# order; read them with `ini::getAll` (every value) or `ini::getLast` (the
+# last value, for keys that should only be written once). For
+# example, the INI on the left will be parsed into variables similar to the
+# right side. Keep in mind that section names and keys are case insensitive
+# unless `--keep-case` is used; then the names keep their case and only names
+# that are written the same are merged.
+#
+#     [Section1]       PREFIX=(SECTION1 SECTION2
+#     Key=value
+#     kEy=value2       PREFIX_SECTION1=(KEY)
+#
+#     [Section2]       PREFIX_SECTION2=(ANOTHER)
+#     another=value
+#                      PREFIX_SECTION1_KEY=(value value2 value3)
+#     [SECTION1]
+#     KEY=value3       PREFIX_SECTION2_ANOTHER=value
+#
+# You should not use the generated environment variables directly. Instead, use
+# the other utility functions (eg. `ini::get`) to access the values.
+#
+# The prefix must be a plain variable name (letters, digits and underscores,
+# not starting with a digit). Use `ini::prefix` to get one that is not in use;
+# a prefix that matches a variable used inside these functions, such as
+# `value` or `sections`, does not work.
+#
+# Examples
+#
+#   ini::prefix prefix
+#   ini::parse --keep-case "$prefix" $'[Alpha]\nPath = ~/src/alpha'
+#   ini::get sections "$prefix"
+#   # sections=([0]="" [1]="Alpha")
+#   ini::getLast path "$prefix" Alpha Path
+#   # path="~/src/alpha"
+#
+# Returns 1 if the prefix is not a valid variable name.
+ini::parse() {
+    local IFS keepCase key line prefix section value
+
+    keepCase=
+
+    if [[ "${1-}" == --keep-case ]]; then
+        keepCase=true
+        shift
+    fi
+
+    prefix=${1-}
+    ini::isName "$prefix" || return 1
+    section=
+    IFS=$'\n'
+
+    if [[ -n "$keepCase" ]]; then
+        assign::value "${prefix}_KEEP_CASE" true
+    else
+        unset "${prefix}_KEEP_CASE"
+    fi
+
+    ini::initializePrefix "$prefix"
+
+    # The here-string below always ends with a newline, so the last line is
+    # read even when the contents do not end with one.
+    while read -r line; do
+        string::trim line "$line"
+
+        #: Skip comments starting with # or ;
+        if [[ "${line:0:1}" == "#" || "${line:0:1}" == ";" ]]; then
+            continue
+        fi
+
+        if [[ "${line:0:1}" == '[' ]] && [[ "${line:${#line}-1}" == "]" ]]; then
+            #: Remove brackets
+            line=${line:1:${#line}-2}
+            string::trim section "$line"
+        elif [[ -n "$line" ]]; then
+            #: Split at the first "=". `read` with IFS="=" would drop a
+            #: single "=" at the end of the value, as in "token=abc=".
+            key=${line%%=*}
+            value=
+
+            if [[ "$key" != "$line" ]]; then
+                value=${line#*=}
+            fi
+
+            string::trim key "$key"
+
+            if [[ -n "$key" ]]; then
+                string::trim value "$value"
+                ini::set "$prefix" "$section" "$key" "$value"
+            fi
+        fi
+    done <<< "${2-}"
+}
+
+
+# Generates a unique INI file prefix that has not yet been used.
+#
+# $1 - Destination variable name for the INI prefix.
+#
+# Returns 1 if the destination is not a valid variable name.
+ini::prefix() {
+    local prefix
+
+    ini::isName "${1-}" || return 1
+
+    #: 1 in 32k
+    prefix="ini_${RANDOM}"
+
+    while is::set "$prefix"; do
+        #: 1 in 1 billion
+        prefix="ini_${RANDOM}_${RANDOM}"
+    done
+
+    local "$1" && assign::value "$1" "$prefix"
+}
+
+
+# Removes a key from a section or a section from a loaded INI. Frees up
+# memory by unsetting environment variables. If no section is specified,
+# removes all of the INI from memory.
+#
+# Removing the root section (the section named "") removes its keys but
+# keeps the section, so keys added to it later are still written first.
+#
+# $1 - Prefix for environment variables, required.
+# $2 - Section name, optional.
+# $3 - Key name, optional.
+#
+# Returns 1 if the prefix is not a valid variable name.
+ini::remove() {
+    local encoded key keys upper
+
+    ini::isName "${1-}" || return 1
+
+    # Lists are read with ini::get. assign::byRef would unset this
+    # function's local "keys" and write to the caller's variable instead.
+
+    if [[ $# -gt 2 ]]; then
+        # Remove key
+        ini::keyName encoded "$1" "$2" "$3"
+        unset "$encoded"
+
+        # Remove key from the section
+        ini::keyName encoded "$1" "$2"
+        ini::get keys "$1" "$2"
+        ini::caseName upper "$1" "$3"
+
+        # Only update an existing key list, otherwise removing a missing
+        # key would create a list for a section that does not exist.
+        if array::contains "$upper" ${keys[@]+"${keys[@]}"}; then
+            ini::removeFromList "$encoded" "$upper" "${keys[@]}"
+        fi
+    elif [[ $# -gt 1 ]]; then
+        # Remove keys from section
+        ini::keyName encoded "$1" "$2"
+        ini::get keys "$1" "$2"
+
+        for key in ${keys[@]+"${keys[@]}"}; do
+            ini::remove "$1" "$2" "$key"
+        done
+
+        # The root section is always the first one in the list; keep it.
+        if [[ -z "$2" ]]; then
+            return 0
+        fi
+
+        # Remove the section
+        unset "$encoded"
+
+        # Remove the section from the list of sections
+        ini::keyName encoded "$1"
+        ini::get keys "$1"
+        ini::caseName upper "$1" "$2"
+
+        if array::contains "$upper" ${keys[@]+"${keys[@]}"}; then
+            ini::removeFromList "$encoded" "$upper" "${keys[@]}"
+        fi
+    else
+        # Remove sections
+        ini::get keys "$1"
+
+        for key in ${keys[@]+"${keys[@]}"}; do
+            ini::remove "$1" "$key"
+        done
+
+        # Remove the root section's key list, the list of sections and the
+        # --keep-case setting
+        ini::keyName encoded "$1" ""
+        unset "$encoded" "$1" "${1}_KEEP_CASE"
+    fi
+}
+
+
+# Private: Writes a list to a variable, leaving out one entry.
+#
+# Array slices ("${list[@]:1}") are joined into one word by Bash 3.2 when
+# IFS does not start with a space, so the list is filtered with a loop.
+#
+# $1 - Variable name for the new list.
+# $2 - Entry to leave out.
+# $@ - Entries of the list.
+#
+# Returns nothing.
+ini::removeFromList() {
+    local entry list skip target
+
+    target=$1
+    skip=$2
+    shift 2
+    list=()
+
+    for entry in "$@"; do
+        if [[ "$entry" != "$skip" ]]; then
+            list[${#list[@]}]=$entry
+        fi
+    done
+
+    assign::array "$target" ${list[@]+"${list[@]}"}
+}
+
+
+# Assigns a value to a property
+#
+# This will set the value if it isn't already assigned. If it is
+# assigned, it will add the value to the array in memory.
+#
+# $1 - Prefix for environment variables, required.
+# $2 - Section name, required.
+# $3 - Key, required.
+# $4 - Value, required.
+#
+# Returns 1 if the prefix is not a valid variable name.
+ini::set() {
+    local keyEncoded keys keyUpper previousValue sectionEncoded sectionUpper sections
+
+    ini::isName "${1-}" || return 1
+
+    # Values are read with ini::get. assign::byRef and assign::value would
+    # unset this function's locals and write to the caller's variables.
+    if ! is::array "$1"; then
+        ini::initializePrefix "$1"
+    fi
+
+    ini::get sections "$1"
+
+    ini::caseName sectionUpper "$1" "$2"
+    ini::keyName sectionEncoded "$1" "$2"
+    ini::caseName keyUpper "$1" "$3"
+    ini::keyName keyEncoded "$1" "$2" "$3"
+
+    if array::contains "$sectionUpper" ${sections[@]+"${sections[@]}"}; then
+        ini::get keys "$1" "$2"
+    else
+        sections[${#sections[@]}]=$sectionUpper
+        assign::array "$1" "${sections[@]}"
+        keys=()
+    fi
+
+    if array::contains "$keyUpper" ${keys[@]+"${keys[@]}"}; then
+        # A single value is a string and "${previousValue[@]}" still works.
+        ini::get previousValue "$1" "$2" "$3"
+        assign::array "$keyEncoded" "${previousValue[@]}" "$4"
+    else
+        keys[${#keys[@]}]=$keyUpper
+        assign::array "$sectionEncoded" "${keys[@]}"
+        assign::value "$keyEncoded" "$4"
+    fi
+}
+
+# Transfers the in-memory contents of the INI file back into a string.
+#
+# You will lose all of your comments that were in the INI file. The order of
+# the sections may not be preserved. The order of the keys may not be
+# preserved. Any values that were overwritten in the original INI file
+# shall be eliminated.
+#
+# Think of it as a cleansing to see what's really parsed instead of losing
+# data.
+#
+# $1 - Destination variable name for the string.
+# $2 - INI prefix
+#
+# Returns 1 if the destination or prefix is not a valid variable name.
+ini::toString() {
+    local key keys nl prefix result section sections value values
+
+    ini::isName "${1-}" || return 1
+    prefix=${2-}
+    nl=$'\n'
+    ini::get sections "$prefix" || return 1
+    result=
+
+    for section in ${sections[@]+"${sections[@]}"}; do
+        keys=()
+        ini::get keys "$prefix" "$section"
+
+        if [[ "${#keys[@]}" -gt 0 ]]; then
+            # Skipping the section name for root entries always works
+            # because it's always hardcoded as the first section name.
+            if [[ -n "$section" ]]; then
+                result="${result}[$section]$nl"
+            fi
+
+            for key in "${keys[@]}"; do
+                values=()
+                ini::get values "$prefix" "$section" "$key"
+
+                if is::array values; then
+                    for value in "${values[@]}"; do
+                        result="$result$key=$value$nl"
+                    done
+                else
+                    result="$result$key=${values[0]}$nl"
+                fi
+            done
+
+            result="$result$nl"
+        fi
+    done
+
+    local "$1" && assign::value "$1" "$result"
+}
+
+# --- bpm bundle: end of bundled libraries ---
 
 # --- bpm bundle: parallel 2.0.1, libparallel ---
 #!/usr/bin/env bash

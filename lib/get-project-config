@@ -1,19 +1,101 @@
 #!/usr/bin/env bash
 # Gets config values for a project. Defaults to the "default" list if there is
-# no setting.
+# no setting. When a key is listed more than once, the last value wins.
 #
 # $1 - Project name.
 # $2 - Config key.
 #
 # Writes out the value to stdout.
 getProjectConfig() {
-    local name
+    local value
 
-    name=$(ini-key-name "gg_manifest" "$1" "$2")
+    ini::getLast value gg_manifest_ini "$1" "$2"
 
-    if [[ -z "${!name-}" ]]; then
-        name=$(ini-key-name "gg_manifest" "default" "$2")
+    if [[ -z "$value" ]]; then
+        ini::getLast value gg_manifest_ini default "$2"
     fi
 
-    echo "${!name-}"
+    echo "$value"
+}
+
+
+# Gets the tags of a project. Tags come from every "tags=" and "tag=" line of
+# the project, in order; each line may list several tags separated by commas
+# or spaces. Repeated tags are listed once. When the project has no tags, the
+# tags of the "default" section are used.
+#
+# $1 - Destination array variable.
+# $2 - Project name.
+#
+# Returns nothing.
+getProjectTags() {
+    local section tags
+
+    tags=()
+
+    for section in "$2" default; do
+        projectTagsFromSection tags "$section"
+
+        if [[ "${#tags[@]}" -gt 0 ]]; then
+            break
+        fi
+    done
+
+    local "$1" && assign::array "$1" ${tags[@]+"${tags[@]}"}
+}
+
+
+# Collects the tags from one section of the manifest. See getProjectTags.
+#
+# $1 - Destination array variable.
+# $2 - Section name.
+#
+# Returns nothing.
+projectTagsFromSection() {
+    local key keys tag tags value values words
+
+    keys=()
+    tags=()
+    ini::get keys gg_manifest_ini "$2"
+
+    for key in ${keys[@]+"${keys[@]}"}; do
+        if [[ "$key" == tags || "$key" == tag ]]; then
+            ini::getAll values gg_manifest_ini "$2" "$key"
+
+            for value in ${values[@]+"${values[@]}"}; do
+                splitTags words "$value"
+
+                for tag in ${words[@]+"${words[@]}"}; do
+                    if ! array::contains "$tag" ${tags[@]+"${tags[@]}"}; then
+                        tags[${#tags[@]}]=$tag
+                    fi
+                done
+            done
+        fi
+    done
+
+    local "$1" && assign::array "$1" ${tags[@]+"${tags[@]}"}
+}
+
+
+# Splits a list of tags separated by commas or spaces. Empty tags are
+# skipped.
+#
+# $1 - Destination array variable.
+# $2 - The list.
+#
+# Returns nothing.
+splitTags() {
+    local result word words
+
+    result=()
+    string::split words "${2//,/ }" " "
+
+    for word in ${words[@]+"${words[@]}"}; do
+        if [[ -n "$word" ]]; then
+            result[${#result[@]}]=$word
+        fi
+    done
+
+    local "$1" && assign::array "$1" ${result[@]+"${result[@]}"}
 }
