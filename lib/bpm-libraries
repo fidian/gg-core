@@ -1,0 +1,757 @@
+#!/usr/bin/env bash
+# Bundled with "bpm bundle". Change the original script and bundle it
+# again instead of editing this file.
+#
+# Bundled packages, in load order:
+#
+#   is 2.0.1
+#     source: https://github.com/bpm-rocks/is/archive/refs/tags/2.0.1.tar.gz
+#     sha256: 71ea9d3fe034b8fe5089ab0dae6d13aa0376c10bcb1fb7e2d59f55749a67cd45
+#
+#   assign 2.0.0
+#     source: https://github.com/bpm-rocks/assign/archive/refs/tags/2.0.0.tar.gz
+#     sha256: db5b0a09f4450b266c2bd348e6e051c63c5d763e8510d3295edea938bf90fdcd
+#
+#   parallel 2.0.1
+#     source: https://github.com/bpm-rocks/parallel/archive/refs/tags/2.0.1.tar.gz
+#     sha256: e0137a12e45635583a4e702bfd8b783abaca1bff35c98cbdce0260affb4330b1
+
+# The bpm libraries that gg-core uses, from bpm.ini's [dependencies]. "bpm
+# bundle" builds them into lib/bpm-libraries, which the gg loader sources
+# before the other files in lib/. See "Development" in README.md.
+
+# --- bpm bundle: is 2.0.1, libis ---
+#!/usr/bin/env bash
+
+# Internal. Determine if the argument is a plain variable name: a letter or
+# underscore followed by letters, digits and underscores. Array elements such
+# as "arr[1]" are not plain names. Only pattern matching is used, so the name
+# is never evaluated. The characters are listed instead of using ranges like
+# [a-z], whose meaning depends on the locale. No local variables are used, so
+# they can not hide the caller's variables.
+#
+# $1 - The name to check.
+#
+# Returns true (0) for a plain variable name, false (1) otherwise.
+is::_isName() {
+    [[ -n "${1-}" && "$1" != [0123456789]* && "$1" != *[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_]* ]]
+}
+
+
+# Internal. Write the `declare -p` output for a variable, so the caller can
+# see if it is an array. Run this only in a command substitution: it may
+# assign to the variable. It never fails, so an inherited ERR trap does not
+# run.
+#
+# Bash 4.3's `declare -p` fails for an array that is declared but has no
+# value (`local -a list`). Assigning an empty string makes it an array with
+# one element, so its attributes show. A variable that does not exist
+# becomes a plain variable, which is not an array. The assignment only
+# happens in the command substitution's subshell.
+#
+# $1 - The name to check. It must be a plain variable name.
+#
+# Returns 0.
+is::_declareArrayCheck() {
+    declare -p -- "$1" 2> /dev/null || {
+        printf -v "$1" "%s" "" 2> /dev/null && declare -p -- "$1" 2> /dev/null
+    } || :
+}
+
+
+# Determine if a given environment variable exists and if it is an array.
+# This is true for normal arrays and for associative arrays.
+#
+# $1 - Name of environment variable. Only plain variable names are accepted;
+#      anything else, such as "arr[1]", returns false.
+#
+# Examples
+#
+#   var=(abc)
+#
+#   if is::array var; then
+#       echo "This is an array"
+#       echo "Be careful to use the variable's name in the function call."
+#   fi
+#
+#   declare -A associativeArray
+#   associativeArray[test]=value
+#
+#   if is::array associativeArray; then
+#       echo "This is also an array"
+#   fi
+#
+#   right=wrong
+#   wrong=()
+#
+#   if is::array $right; then
+#       echo "This also says it is an array, which is incorrect."
+#       echo 'The correct call is `is::array right` without the $.'
+#   fi
+#
+# Returns true (0) if the named variable exists and if it is an array.
+# Returns false (1) otherwise.
+is::array() {
+    is::_isName "${1-}" || return 1
+
+    # The command substitution must not fail: Bash 3.2 and 4.0 run an
+    # inherited ERR trap (`set -E`, as strict mode uses) inside it, which
+    # prints a stack trace with the callers' arguments. See
+    # is::_declareArrayCheck.
+    [[ "$(is::_declareArrayCheck "$1")" == "declare -"[aA]* ]]
+}
+
+
+# Determine if a given environment variable exists and if it is an associative
+# array.
+#
+# $1 - Name of environment variable. Only plain variable names are accepted;
+#      anything else, such as "arr[1]", returns false.
+#
+# Examples
+#
+#   declare -A associativeArray
+#   associativeArray[test]=value
+#
+#   if is::associativeArray associativeArray; then
+#       echo "This is also an array"
+#   fi
+#
+#   var=(abc)
+#
+#   if is::associativeArray var; then
+#       echo "This is false - $var is not an associative array"
+#   fi
+#
+# Returns true (0) if the named variable exists and if it is an associative
+# array. Returns false (1) otherwise.
+is::associativeArray() {
+    is::_isName "${1-}" || return 1
+
+    # See is::array.
+    [[ "$(is::_declareArrayCheck "$1")" == "declare -A"* ]]
+}
+
+
+# Determine if the given name is a defined function.
+#
+# $1 - Function name to check.
+#
+# Examples
+#
+#   moo () {
+#       echo "This is a function"
+#   }
+#
+#   if is::function moo; then
+#       echo "moo is a defined function"
+#   fi
+#
+# Returns true (0) if the name is a function, false (1) otherwise.
+is::function() {
+    if declare -Ff -- "${1-}" > /dev/null; then
+        return 0
+    fi
+
+    return 1
+}
+
+
+# Determine if a variable is assigned, even if it is assigned an empty value.
+#
+# $1 - Variable name to check. Only plain variable names are accepted
+#      (a letter or underscore followed by letters, digits and
+#      underscores). Anything else returns false without being evaluated,
+#      including array elements such as "arr[1]". To check an array element,
+#      test it directly, as shown in the examples.
+#
+# Examples
+#
+#   unset abc
+#
+#   if ! is::set abc; then
+#       echo "The variable is not set"
+#   fi
+#
+#   abc=""
+#
+#   if is::set abc; then
+#       echo "This is true, the variable is set"
+#   fi
+#
+#   # Array elements are not accepted. Check them without is::set.
+#   arr=(zero one)
+#
+#   if [[ -n "${arr[1]+set}" ]]; then
+#       echo "arr[1] is set"
+#   fi
+#
+# Returns true (0) if the variable is set, false (1) if the variable is unset
+# or the name is not a plain variable name.
+is::set() {
+    # Indirect expansion evaluates array subscripts, which can run commands,
+    # and an invalid name is a fatal error in a script. Only expand plain
+    # names.
+    is::_isName "${1-}" || return 1
+    [[ "${!1-a}" == "${!1-b}" ]]
+}
+
+# --- bpm bundle: assign 2.0.0, libassign ---
+#!/usr/bin/env bash
+
+# Variable Names
+# --------------
+#
+# Every function that writes to (or reads from) a variable named by the
+# caller only accepts plain variable names, as checked by assign::isName.
+# Anything else, including array elements such as "arr[1]", makes the
+# function return false (1) without running or assigning anything. Bash
+# evaluates array subscripts, so a name like 'z[$(cmd)]' would otherwise run
+# cmd. To put a value into an array element, use two steps:
+#
+#   assign::value tmp "hello"
+#   arr[1]=$tmp
+
+# This library needs "is" (is::array), listed in bpm.ini. bpm::include and
+# bpm bundle load it first.
+
+# Send an array as a variable up to caller of a function. It is best used
+# with some odd syntax as shown in the example, which preserves empty arrays.
+#
+# $1   - Variable name. Must be a plain variable name (see assign::isName).
+# $2-@ - Array elements
+#
+# Examples
+#
+#   callFunc () {
+#       local myArray=(one two three)
+#       local "${1-}" && assign::array "$1" ${myArray[@]+"${myArray[@]}"}
+#   }
+#   callFunc dest
+#   echo "${dest[@]}" # writes "one two three"
+#
+# Returns nothing. Returns false (1) without assigning anything when the
+# variable name is not a plain variable name.
+assign::array() {
+    # The name is used in eval, so only allow plain variable names. No
+    # local variables are used because they would hide the caller's
+    # variables.
+    assign::isName "${1-}" || return 1
+    unset -v "$1"
+
+    # The name is expanded now; "shift" and "$@" run inside eval, so this
+    # becomes: shift; NAME=("$@")
+    eval "shift; $1=(\"\$@\")"
+}
+
+
+# Assigns a value by reference.
+#
+# $1 - Destination variable name.
+# $2 - Source variable name.
+#
+# Copies an array or scalar to the destination. This can be much simpler than
+# assigning arrays. See the example for further information.
+#
+# Examples
+#
+#   # Copy a value
+#   a="a string"
+#   assign::byRef b a
+#   echo "$b"  # "a string"
+#
+#   # Copy an array with an unknown number of elements (even zero)
+#   # Replace "..." with zero or more elements.
+#   theArray=( ... )
+#   assign::byRef theArrayCopy theArray
+#   set | grep ^theArray
+#   # This shows the array was copied
+#
+#   # Copies an unset value as well.
+#   unset unsetValue
+#   unsetValueCopy=something
+#   assign::byRef unsetValueCopy unsetValue
+#   set | grep ^unsetValue
+#   # Neither shows up.
+#
+# Both names must be plain variable names (see assign::isName). To copy an
+# array element, copy its value instead, such as
+# `assign::value dest "${theArray[1]}"`. Arrays are copied as a list of
+# values, so indexes of sparse arrays and keys of associative arrays are not
+# kept.
+#
+# Returns nothing. Returns false (1) without changing the destination when
+# either name is not a plain variable name.
+assign::byRef() {
+    # Both names are expanded indirectly or used in eval, so only allow
+    # plain variable names. No local variables are used because they would
+    # hide the caller's variables.
+    assign::isName "${1-}" || return 1
+    assign::isName "${2-}" || return 1
+    unset -v "$1"
+
+    if is::array "$2"; then
+        # This looks awful. It generates a string like this
+        # [[ ${#SRC[@]} -gt 0 ]] && DST=("${SRC[@]}") || DST=()
+        eval "$(printf "[[ \${#%s[@]} -gt 0 ]] && %s=(\"\${%s[@]}\") || %s=()" "$2" "$1" "$2" "$1")"
+    elif [[ -n "${!2+_}" ]]; then
+        # If there is a value, copy it.
+        printf -v "$1" '%s' "${!2}"
+    fi
+}
+
+
+# Assign stdin to a value, preserving all newlines and everything that is
+# piped in.
+#
+# $1 - Variable name. Must be a plain variable name (see assign::isName).
+#
+# Examples:
+#
+#   # This assigns *all* output to the variable
+#   assign::pipe output < <(ls)
+#
+#   # This does not; it trims the trailing newline.
+#   output=$(ls)
+#
+#   # Do not use it this way because the later functions are spawned in
+#   # subshells, thus can not really change the value how you want.
+#   echo "DOES NOT WORK THIS WAY" | assign::pipe badExample
+#
+#   # Works with heredocs!
+#   assign::pipe helpMessage <<'EOF'
+#   This is my help message.
+#   It can have "quotes", 'apostrophes' and `backticks`.
+#   EOF
+#
+# Returns nothing. Returns false (1) without reading stdin or assigning
+# anything when the variable name is not a plain variable name.
+assign::pipe() {
+    assign::isName "${1-}" || return 1
+    assign::value "$1" "$(
+        cat
+
+        # Tricky thing part 1: append a period to the end so the subshell
+        # preserves any newlines at the end that cat found.
+        echo -n "."
+    )" || return 1
+
+    # Tricky thing part 2: remove that newline. This is all done without
+    # using a temporary variable so we don't need to worry about conflicting
+    # with parent scope variables.
+    assign::value "$1" "${!1%.}"
+}
+
+
+# Determine if a name is a plain variable name: a letter or underscore
+# followed by letters, digits and underscores, such as `[a-zA-Z_][a-zA-Z0-9_]*`.
+# Array elements such as "arr[1]" are not plain names. The name is only
+# matched against a pattern and is never evaluated, so it is safe to call
+# with untrusted input. It uses no local variables.
+#
+# $1 - The name to check.
+#
+# Examples
+#
+#   assign::isName result      # true
+#   assign::isName _tmp2       # true
+#   assign::isName "arr[1]"    # false
+#   assign::isName 1abc        # false
+#   assign::isName ""          # false
+#
+#   # Validate a name before using it yourself.
+#   if ! assign::isName "$1"; then
+#       echo "Invalid variable name" >&2
+#       return 1
+#   fi
+#
+# Returns true (0) for a plain variable name, false (1) otherwise.
+assign::isName() {
+    # The characters are listed instead of using ranges like [a-z], whose
+    # meaning depends on the locale.
+    [[ -n "${1-}" && "$1" != [0123456789]* && "$1" != *[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_]* ]]
+}
+
+
+# Send a variable up to the parent of the caller of this function.
+#
+# $1 - Variable name. Must be a plain variable name (see assign::isName).
+# $2 - Value to assign.
+#
+# Examples
+#
+#   callFunc() {
+#       local dest
+#       dest="Just an example to prove the local variable is overwritten"
+#       local "${1-}" && assign::value "$1" "the value"
+#   }
+#
+#   dest="value from target scope, ignored"
+#   callFunc dest
+#   echo "$dest"  # writes "the value"
+#
+#   # Array elements are not accepted. Assign a plain variable, then copy.
+#   assign::value tmp "hello"
+#   arr[1]=$tmp
+#
+# Returns nothing. Returns false (1) without assigning anything when the
+# variable name is not a plain variable name.
+assign::value() {
+    assign::isName "${1-}" || return 1
+    unset -v "$1"
+    printf -v "$1" '%s' "${2-}"
+}
+
+# --- bpm bundle: parallel 2.0.1, libparallel ---
+#!/usr/bin/env bash
+#
+# Run jobs in parallel. Needs assign; bpm loads it first (see bpm.ini).
+
+# The number of jobs to run at once. Leave blank to auto detect. Only a whole
+# number is used; anything else also means to auto detect.
+PARALLEL_JOBS=
+
+# Don't modify this list. It's tracking the PIDs of every job running in the
+# background.
+PARALLEL_JOB_LIST=()
+
+# An array containing the list of status codes returned by the backgrounded
+# jobs. This can be reset with `parallel::resetStatusCodes` and is
+# automatically wiped out with `parallel::finish`.
+PARALLEL_JOB_STATUS_LIST=()
+
+# Preserves the old SIGINT trap. This library layers on top of the SIGINT
+# trap. If you need to also layer your own functionality on top of this
+# library, don't just use `trap your_handler SIGINT` but instead make sure
+# to also call the previous SIGINT trap as well.
+#
+# Do not modify this variable yourself.
+PARALLEL_OLD_INT_TRAP=
+
+# The method to use when waiting for jobs to finish: `wait` uses `wait -n`,
+# which is faster but only exists in Bash 4.3 and newer, and `sleep` checks
+# the jobs once a second. Leave blank to pick from the version of Bash the
+# first time `parallel::wait` runs. Set it yourself after loading the
+# library to choose one.
+PARALLEL_WAIT_METHOD=
+
+# Checks that all of the backgrounded jobs are still running. If they are
+# not, this will remove them from the list and add their status codes to
+# `PARALLEL_JOB_STATUS_LIST`.
+#
+# Examples
+#
+#   parallel::curateJobList
+#
+# Returns nothing.
+parallel::curateJobList() {
+    local alive pid status
+
+    alive=()
+
+    if [[ "${#PARALLEL_JOB_LIST[@]}" -gt 0 ]]; then
+        for pid in "${PARALLEL_JOB_LIST[@]}"; do
+            if kill -0 "$pid" > /dev/null 2>&1; then
+                alive[${#alive[@]}]=$pid
+            else
+                # A failure on the left side of || does not trigger
+                # "set -e" or the ERR trap, so no shell options change.
+                status=0
+                wait "$pid" || status=$?
+                PARALLEL_JOB_STATUS_LIST[${#PARALLEL_JOB_STATUS_LIST[@]}]=$status
+            fi
+        done
+    fi
+
+    if [[ "${#alive[@]}" -gt 0 ]]; then
+        PARALLEL_JOB_LIST=( "${alive[@]}" )
+    else
+        PARALLEL_JOB_LIST=()
+    fi
+}
+
+
+# Wait for all jobs to complete. Resets the status code array. Returns
+# the number of failures. Removes the SIGINT trap that was added in
+# `parallel::run`, putting back the trap that was there before.
+#
+# $1 - Destination variable for the status code array, optional. Must be a
+#      plain variable name.
+#
+# Examples
+#
+#   parallel::run true
+#   parallel::run false
+#   parallel::finish codes
+#   echo "$? failures, status codes: ${codes[*]}"
+#
+# Returns the number of failures, up to 127. Returns 1 without assigning
+# anything when the destination is not a plain variable name.
+parallel::finish() {
+    local code failures
+
+    while [[ "${#PARALLEL_JOB_LIST[@]}" -gt 0 ]]; do
+        parallel::wait
+    done
+
+    if [[ "$(trap -p SIGINT)" == "trap -- 'parallel::intTrap' SIGINT" ]]; then
+        trap -- "${PARALLEL_OLD_INT_TRAP:--}" SIGINT
+        PARALLEL_OLD_INT_TRAP=
+    fi
+
+    failures=0
+
+    if [[ "${#PARALLEL_JOB_STATUS_LIST[@]}" -gt 0 ]]; then
+        for code in "${PARALLEL_JOB_STATUS_LIST[@]}"; do
+            if [[ "$code" -ne 0 ]]; then
+                failures=$((failures + 1))
+            fi
+        done
+
+        # Limit the return code to a maximum of 127
+        if [[ "$failures" -gt 126 ]]; then
+            failures=127
+        fi
+    fi
+
+    # Move everything to the positional parameters. They can not be hidden
+    # by the "local" below, even when the destination is named "failures",
+    # "code" or PARALLEL_JOB_STATUS_LIST.
+    set -- "${1-}" "$failures" ${PARALLEL_JOB_STATUS_LIST[@]+"${PARALLEL_JOB_STATUS_LIST[@]}"}
+    parallel::resetStatusCodes
+
+    if [[ -z "$1" ]]; then
+        return "$2"
+    fi
+
+    # Only allow plain variable names. Anything else could run code.
+    if [[ "$1" != [a-zA-Z_]* || "$1" == *[!a-zA-Z0-9_]* ]]; then
+        return 1
+    fi
+
+    local "$1" && assign::array "$1" "${@:3}" && return "$2"
+}
+
+
+# SIGINT trap handler for parallelized operations.  Stop running jobs and
+# send SIGINT to all children. `parallel::run` sets this trap up and saves
+# the previous trap in `PARALLEL_OLD_INT_TRAP`.
+#
+# Examples
+#
+#   # This is what parallel::run does.
+#   trap parallel::intTrap SIGINT
+#
+# Returns nothing.  Restores the previous SIGINT trap, then runs it. When
+# there was no previous trap, resends SIGINT to the current process.
+parallel::intTrap() {
+    local oldTrap pid
+
+    # Send signal to all children.  A job that already ended must not stop
+    # a script that uses "set -e".
+    if [[ "${#PARALLEL_JOB_LIST[@]}" -gt 0 ]]; then
+        for pid in "${PARALLEL_JOB_LIST[@]}"; do
+            kill -SIGINT "$pid" > /dev/null 2>&1 || :
+        done
+    fi
+
+    # Restore the trap. We want this to expand now instead of when
+    # signalled.
+    oldTrap=${PARALLEL_OLD_INT_TRAP:--}
+    trap -- "$oldTrap" SIGINT
+    PARALLEL_OLD_INT_TRAP=""
+
+    if [[ "$oldTrap" == - ]]; then
+        kill -SIGINT $$
+    else
+        # Bash 4.3 to 5.0 do not run the restored trap for a SIGINT sent
+        # from inside a SIGINT trap, so run it directly.
+        eval "$oldTrap"
+    fi
+}
+
+
+# Determines the number of parallel jobs that should be executed. This is
+# executed automatically by the library. It returns the number of CPU
+# processors, defaulting to at least 1.
+#
+# Example:
+#
+#   PARALLEL_JOBS=$(parallel::maxJobs)
+#
+# Writes the number of jobs to stdout. Returns nothing.
+parallel::maxJobs() {
+    local maxJobs
+
+    # Detect number of processors. "grep -c" fails when nothing matches,
+    # which must not stop a script that uses "set -e". The "|| :" goes
+    # inside "$(...)": Bash 3.2 runs an ERR trap for a failure inside it
+    # even when the assignment itself is guarded.
+    if [[ -f /proc/cpuinfo ]]; then
+        maxJobs=$(grep -c "^processor"$'\t': /proc/cpuinfo || :)
+    else
+        maxJobs=$(sysctl -n hw.ncpu 2> /dev/null || :)
+    fi
+
+    # Run at least one job at a time. Only trust a whole number.
+    if [[ -z "$maxJobs" || "$maxJobs" == *[!0-9]* || "$maxJobs" -lt 1 ]]; then
+        maxJobs=1
+    fi
+
+    echo "$maxJobs"
+}
+
+
+# Clears the list of status codes collected from finished jobs, which is
+# kept in `PARALLEL_JOB_STATUS_LIST`. `parallel::finish` calls this after
+# reading the codes. Call it yourself to start counting failures again
+# without waiting for the running jobs.
+#
+# Examples
+#
+#   parallel::resetStatusCodes
+#
+# Returns nothing.
+parallel::resetStatusCodes() {
+    PARALLEL_JOB_STATUS_LIST=()
+}
+
+
+# Run one or more jobs in subshells in parallel. Output from each job is
+# currently intermingled, but that behavior may change in the future.
+# The number of jobs that should execute at once is controlled by the
+# PARALLEL_JOBS variable, which will default to the number of CPU cores
+# detected.
+#
+# $@ - Command to run.
+#
+# All commands execute in a subshell and are unable to affect the parent's
+# environment. The arguments are passed as-is and are never evaluated as
+# code, so `parallel::run myFunction "$untrusted"` is safe. Standard input
+# for the job is `/dev/null`. SIGINT is caught and is sent to all executing
+# commands. This helps Control-C abort everything as it should. The status
+# code of the command is collected by `parallel::finish`. This trap is
+# removed when you use `parallel::finish`.
+#
+# If you intend to trap SIGINT, please set that trap up before you call
+# `parallel::run` and only change it again after `parallel::finish`.
+#
+# Examples
+#
+#    # Sample function
+#    sleepABit() {
+#        echo "About to sleep for $1 seconds"
+#        sleep "$1"
+#        echo "Done sleeping $1 seconds"
+#    }
+#
+#    # Explicitly set a limit for this example
+#    PARALLEL_JOBS=1
+#
+#    # Run a job. This executes in the background.
+#    parallel::run sleepABit 5
+#
+#    # Run a second job. This stalls until any previous jobs finishes.
+#    parallel::run sleepABit 3
+#
+#    # Wait for all jobs to be complete
+#    parallel::finish
+#
+#    # At this point, all jobs have finished.
+#
+# Returns nothing.
+parallel::run() {
+    local job
+
+    if [[ -z "${PARALLEL_OLD_INT_TRAP-}" ]]; then
+        # "trap -p" writes "trap -- 'ACTION' SIGINT", or nothing when there
+        # is no trap. ACTION is in single quotes and each single quote in it
+        # is written as '\''. Turn that back into the original action.
+        PARALLEL_OLD_INT_TRAP=$(trap -p SIGINT)
+        PARALLEL_OLD_INT_TRAP=${PARALLEL_OLD_INT_TRAP#"trap -- '"}
+        PARALLEL_OLD_INT_TRAP=${PARALLEL_OLD_INT_TRAP%"' SIGINT"}
+        PARALLEL_OLD_INT_TRAP=${PARALLEL_OLD_INT_TRAP//"'\\''"/"'"}
+
+        #: This must set the trap to "-" if there was no previous trap.
+        if [[ -z "$PARALLEL_OLD_INT_TRAP" || "$PARALLEL_OLD_INT_TRAP" == parallel::intTrap ]]; then
+            PARALLEL_OLD_INT_TRAP=-
+        fi
+
+        trap parallel::intTrap SIGINT
+    fi
+
+    # Only use whole numbers. Anything else would be evaluated as arithmetic,
+    # which can run code. The base prefix allows leading zeros.
+    case "${PARALLEL_JOBS-}" in
+        "" | *[!0-9]*)
+            PARALLEL_JOBS=0
+            ;;
+
+        *)
+            PARALLEL_JOBS=$((10#$PARALLEL_JOBS))
+            ;;
+    esac
+
+    if [[ "$PARALLEL_JOBS" -lt 1 ]]; then
+        PARALLEL_JOBS=$(parallel::maxJobs)
+    fi
+
+    while [[ "${#PARALLEL_JOB_LIST[@]}" -ge "$PARALLEL_JOBS" ]]; do
+        parallel::wait
+    done
+
+    # Quote so we can pass this to eval properly
+    printf -v job "%q " "$@"
+
+    # Start the job in a subshell so it is unable to affect the current shell.
+    # Background jobs ignore SIGINT when job control is off, as it is in
+    # scripts. Restore it so Control-C and `parallel::intTrap` stop the job.
+    (
+        trap - SIGINT
+        eval "$job"
+    ) < /dev/null &
+
+    PARALLEL_JOB_LIST[${#PARALLEL_JOB_LIST[@]}]=$!
+}
+
+
+# Waits for at least one job to complete. Used internally a lot. A user of
+# this library would be better served by looking at `parallel::finish`.
+#
+# Examples
+#
+#   parallel::run sleep 10
+#   parallel::wait
+#
+# Returns nothing.
+parallel::wait() {
+    local newCount oldCount
+
+    # "wait -n" exists in Bash 4.3 and newer. Check the version instead of
+    # trying it: on older versions the failed command would run the
+    # caller's ERR trap, even inside a subshell with errors hidden.
+    if [[ -z "${PARALLEL_WAIT_METHOD-}" ]]; then
+        if [[ "${BASH_VERSINFO[0]}" -gt 4 ]] || [[ "${BASH_VERSINFO[0]}" -eq 4 && "${BASH_VERSINFO[1]}" -ge 3 ]]; then
+            PARALLEL_WAIT_METHOD="wait"
+        else
+            PARALLEL_WAIT_METHOD="sleep"
+        fi
+    fi
+
+    oldCount=${#PARALLEL_JOB_LIST[@]}
+    parallel::curateJobList
+    newCount=${#PARALLEL_JOB_LIST[@]}
+
+    while [[ "$newCount" -gt 0 && "$newCount" -ge "$oldCount" ]]; do
+        if [[ "$PARALLEL_WAIT_METHOD" == wait ]]; then
+            wait -n "${PARALLEL_JOB_LIST[@]}" || :
+        else
+            sleep 1
+        fi
+
+        parallel::curateJobList
+        newCount=${#PARALLEL_JOB_LIST[@]}
+    done
+}
+
+# --- bpm bundle: end of bundled libraries ---

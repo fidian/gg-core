@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# The bpm libraries that gg-core uses, from bpm.ini's [dependencies]. "bpm
+# bundle" builds them into lib/bpm-libraries, which the gg loader sources
+# before the other files in lib/. See "Development" in README.md.
+. bpm
+bpm::include parallel

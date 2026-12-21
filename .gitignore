@@ -1,0 +1,3 @@
+# Installed by "bpm install"; the libraries gg-core uses are built into
+# lib/bpm-libraries.
+/bpm-modules/

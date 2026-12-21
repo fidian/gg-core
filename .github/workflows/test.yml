@@ -19,6 +19,28 @@ jobs:
       - name: ShellCheck
         run: shellcheck -x lib/* commands/* test/run test/helpers.bash test/*.test
 
+  # lib/bpm-libraries is built from bpm.ini and src/bpm-libraries with
+  # "bpm bundle"; it must be up to date.
+  bundle:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install bpm
+        run: |
+          # Always the latest bpm from master, not pinned to a release.
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSL -o "$RUNNER_TEMP/bin/bpm" https://raw.githubusercontent.com/bpm-rocks/bpm/master/bpm
+          chmod 755 "$RUNNER_TEMP/bin/bpm"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Install the libraries
+        run: |
+          bpm version
+          bpm install
+      - name: Check lib/bpm-libraries
+        run: bpm bundle --check -o lib/bpm-libraries src/bpm-libraries
+
   test:
     runs-on: ubuntu-latest
     strategy:

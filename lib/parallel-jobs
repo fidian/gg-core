@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Determines how many jobs projectForEach runs at once, for PARALLEL_JOBS of
+# the parallel library.
+#
+# Highest priority is listed first:
+#
+# * GG_PARALLEL_JOBS environment variable.
+# * parallel.jobs configuration setting.
+# * "auto", which is one per processor.
+#
+# Writes a whole number of at least 1, or nothing for "auto" (the parallel
+# library then uses the number of processors). Anything else is reported and
+# 1 is used.
+parallelJobs() {
+    local maxJobs
+
+    maxJobs=$(getConfig "parallel.jobs" auto)
+    maxJobs=${GG_PARALLEL_JOBS-$maxJobs}
+
+    if [[ "$maxJobs" == "auto" ]]; then
+        return 0
+    fi
+
+    # Only accept whole numbers. Anything else would be evaluated as an
+    # arithmetic expression, which can run code.
+    case "$maxJobs" in
+        "" | *[!0-9]*)
+            echo "Ignoring invalid number of parallel jobs: $maxJobs" >&2
+            maxJobs=1
+            ;;
+    esac
+
+    # Force base 10 so leading zeros are not read as octal.
+    maxJobs=$((10#$maxJobs))
+
+    # Run at least one job at a time.
+    if [[ "$maxJobs" -lt 1 ]]; then
+        maxJobs=1
+    fi
+
+    echo "$maxJobs"
+}

@@ -3,7 +3,8 @@
 # define functions that gg-core calls by name.
 # Single-quoted scripts for "sh -c" and "bash -c" are intended (SC2016).
 # shellcheck disable=SC2016,SC2034,SC2154,SC2317,SC2329
-# Unit tests for the command registry, project helpers and parallelize.
+# Unit tests for the command registry, project helpers and running
+# projects in parallel.
 
 test_commandRunCallsCommand() {
     loadCoreLibraries
@@ -191,37 +192,123 @@ test_projectForEachReturnsNumberOfFailures() {
     assertContains "$output" "ran c"
 }
 
-test_parallelizeCountsFailures() {
+test_projectForEachCountsFailures() {
     loadCoreLibraries
+    ini-parse gg_manifest $'[a]\n\n[b]\n\n[c]\n\n[d]\n\n[e]'
+    eachCommand() {
+        case "$1" in
+            b) exit 1 ;;
+            c) return 3 ;;
+            e) false ;;
+        esac
+    }
     GG_PARALLEL_JOBS=2
-    run parallelize "exit 0" "exit 1" "exit 3" "true" "false"
+    projectForEachSet=projects
+    run projectForEach eachCommand
     assertEquals 3 "$result"
+}
+
+# parallel::finish returns at most 127, but gg counts every failed project
+# (up to 254).
+test_projectForEachCountsMoreThan127Failures() {
+    local i manifest
+
+    loadCoreLibraries
+    manifest=""
+
+    for i in $(seq 1 130); do
+        manifest="${manifest}[p$i]"$'\n\n'
+    done
+
+    ini-parse gg_manifest "$manifest"
+    eachCommand() {
+        return 1
+    }
+    GG_PARALLEL_JOBS=20
+    projectForEachSet=projects
+    run projectForEach eachCommand
+    assertEquals 130 "$result"
 }
 
 # Bug: with "set -e" (as the loader uses), "wait -n" returning a failed
 # job's status stopped gg before the other jobs were waited for.
-test_parallelizeWorksWithErrexit() {
+test_projectForEachWorksWithErrexit() {
     loadCoreLibraries
-    GG_PARALLEL_JOBS=3
-    run bash -c 'set -eEu -o pipefail; programName=gg; programVersion=2; for f in "$GG_CORE_DIR"/lib/*; do . "$f"; done
+    run bash -c 'set -eEu -o pipefail; IFS=$'"'"'\n\t'"'"'; programName=gg; programVersion=2; for f in "$GG_CORE_DIR"/lib/*; do . "$f"; done
         getConfig() { echo "${2-}"; }
-        parallelize "exit 1" "sleep 1; echo slow-done" "exit 2"
+        projectFilter() { true; }
+        gg_manifest=(a b c)
+        eachCommand() {
+            case "$1" in
+                a) return 1 ;;
+                b) sleep 1; echo slow-done ;;
+                c) return 2 ;;
+            esac
+        }
+        GG_PARALLEL_JOBS=3
+        projectForEach eachCommand
         echo "not reached"'
     assertEquals 2 "$result" "$output"
     assertEquals "slow-done" "$output"
 }
 
-test_parallelizeRunsAllJobsWithOneAtATime() {
+test_projectForEachRunsAllJobsWithOneAtATime() {
     loadCoreLibraries
+    ini-parse gg_manifest $'[1]\n\n[2]\n\n[3]'
+    eachCommand() {
+        echo "$1" >> "$T/out"
+    }
     GG_PARALLEL_JOBS=1
-    parallelize "echo 1 >> '$T/out'" "echo 2 >> '$T/out'" "echo 3 >> '$T/out'"
+    projectForEachSet=projects
+    projectForEach eachCommand
     assertEquals "1 2 3" "$(tr '\n' ' ' < "$T/out" | sed 's/ $//')"
+}
+
+# The output of each project is written all at once, after it finishes.
+test_projectForEachGroupsOutputPerProject() {
+    loadCoreLibraries
+    ini-parse gg_manifest $'[a]\n\n[b]\n\n[c]'
+    eachCommand() {
+        echo "$1 start"
+        sleep 1
+        echo "$1 error" >&2
+        echo "$1 end"
+    }
+    GG_PARALLEL_JOBS=3
+    projectForEachSet=projects
+    run projectForEach eachCommand
+    assertEquals 0 "$result"
+
+    for project in a b c; do
+        assertContains "$output" "$project start"$'\n'"$project error"$'\n'"$project end"
+    done
+}
+
+# The PARALLEL_JOBS setting must not stay behind after projectForEach.
+test_projectForEachKeepsParallelJobsLocal() {
+    loadCoreLibraries
+    ini-parse gg_manifest $'[a]'
+    eachCommand() {
+        echo "jobs: $PARALLEL_JOBS"
+    }
+    PARALLEL_JOBS=
+    GG_PARALLEL_JOBS=4
+    projectForEachSet=projects
+    run projectForEach eachCommand
+    assertEquals "jobs: 4" "$output"
+    projectForEach eachCommand > /dev/null
+    assertEquals "" "$PARALLEL_JOBS"
 }
 
 # Bug: the old SIGINT trap was saved with "trap - SIGINT", which removed it
 # instead of reading it, so it was never restored.
-test_parallelizeRestoresIntTrap() {
+test_projectForEachRestoresIntTrap() {
     loadCoreLibraries
+    ini-parse gg_manifest $'[a]'
+    eachCommand() {
+        true
+    }
+    projectForEachSet=projects
     trap 'echo interrupted' SIGINT
 
     if [[ "$(trap -p SIGINT)" != *interrupted* ]]; then
@@ -230,40 +317,39 @@ test_parallelizeRestoresIntTrap() {
         return 0
     fi
 
-    parallelize "true"
+    projectForEach eachCommand
     assertEquals "trap -- 'echo interrupted' SIGINT" "$(trap -p SIGINT)"
     trap - SIGINT
-    parallelize "true"
+    projectForEach eachCommand
     assertEquals "" "$(trap -p SIGINT)"
 }
 
-test_parallelizeGetLimit() {
+test_parallelJobs() {
     loadCoreLibraries
+    assertEquals "" "$(parallelJobs)"
     ini-parse gg_config $'parallel.jobs=3'
-    assertEquals 3 "$(parallelizeGetLimit)"
+    assertEquals 3 "$(parallelJobs)"
     GG_PARALLEL_JOBS=7
-    assertEquals 7 "$(parallelizeGetLimit)"
+    assertEquals 7 "$(parallelJobs)"
     GG_PARALLEL_JOBS=0
-    assertEquals 1 "$(parallelizeGetLimit)"
+    assertEquals 1 "$(parallelJobs)"
     GG_PARALLEL_JOBS=08
-    assertEquals 8 "$(parallelizeGetLimit)"
+    assertEquals 8 "$(parallelJobs)"
     GG_PARALLEL_JOBS=auto
-    case "$(parallelizeGetLimit)" in
-        "" | *[!0-9]* | 0) fail "auto should give a positive number" ;;
-    esac
+    assertEquals "" "$(parallelJobs)"
 }
 
 # Bug: the job limit was compared with -lt, which evaluates the value as an
 # arithmetic expression and can run code from a subscript.
-test_parallelizeGetLimitRejectsNonNumbers() {
+test_parallelJobsRejectsNonNumbers() {
     loadCoreLibraries
 
     for value in "a[\$(touch $T/pwned)]" "2+2" "x" "-3"; do
         GG_PARALLEL_JOBS=$value
-        run parallelizeGetLimit
+        run parallelJobs
         assertEquals 0 "$result"
         assertContains "$output" "Ignoring invalid number of parallel jobs"
-        assertEquals 1 "$(parallelizeGetLimit 2> /dev/null)"
+        assertEquals 1 "$(parallelJobs 2> /dev/null)"
     done
 
     assertMissing "$T/pwned"

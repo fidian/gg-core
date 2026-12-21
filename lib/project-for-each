@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Iterate over each defined project and call a command.
+# Iterate over each defined project and call a command, running several at
+# once with parallel::run from the parallel library (lib/bpm-libraries).
 #
 # $1 - The command to call.
 # $2-$@ - Arguments to pass to the command before the project name.
@@ -9,33 +10,69 @@
 #   theCommandToCall "my-project"
 #
 # The command itself may determine the path and other factors based on the
-# project name.
+# project name. The arguments and the project name are passed as they are;
+# they are never run as code.
 #
 # Which projects are used depends on projectForEachSet (see projectFilter).
 # Callers may set it with "local projectForEachSet=projects".
 #
-# Returns the number of commands that failed.  When there are no errors, this
-# returns 0.
+# The number of jobs at once comes from parallelJobs. Control-C stops the
+# jobs that are running and then gg.
+#
+# Returns the number of commands that failed, at most 254. When there are no
+# errors, this returns 0. parallel::finish caps its own return value at 127,
+# so the failures are counted from the status codes instead.
 projectForEach() {
-    local cmd jobs project quotedProject
+    local codes failures i project PARALLEL_JOBS
 
-    jobs=()
-    printf -v cmd "%q " "$@"
+    # A local copy, so the setting does not stay behind for other callers
+    # of the parallel library. parallel::run reads it.
+    # shellcheck disable=SC2034
+    PARALLEL_JOBS=$(parallelJobs)
 
     # Do not redeclare gg_manifest
     # shellcheck disable=SC2154
     for project in "${gg_manifest[@]}"; do
         if projectFilter "$project"; then
-            # The project name comes from the manifest. Quote it because
-            # the job is run with eval.
-            printf -v quotedProject "%q" "$project"
-            jobs[${#jobs[@]}]="projectForEachJob $cmd$quotedProject"
+            parallel::run projectForEachJob "$@" "$project"
         fi
     done
 
-    if [[ "${#jobs[@]}" -gt 0 ]]; then
-        parallelize "${jobs[@]}"
+    codes=()
+    projectForEachFinish codes
+    failures=0
+
+    # An index, not "${codes[@]}": that fails for an empty array with
+    # "set -u" in Bash 3.2, and the guarded form needs a space in IFS.
+    i=0
+
+    while [[ "$i" -lt "${#codes[@]}" ]]; do
+        if [[ "${codes[i]}" -ne 0 ]]; then
+            failures=$((failures + 1))
+        fi
+
+        i=$((i + 1))
+    done
+
+    if [[ "$failures" -gt 254 ]]; then
+        failures=254
     fi
+
+    return "$failures"
+}
+
+
+# Waits for the jobs started by projectForEach and collects their status
+# codes, with IFS reset to its default. The gg loader sets IFS to newline and
+# tab, and Bash 3.2 then joins the codes into one value in parallel::finish.
+#
+# $1 - Destination variable for the status codes.
+#
+# Returns nothing.
+projectForEachFinish() {
+    local IFS=$' \t\n'
+
+    parallel::finish "$1" || :
 }
 
 

@@ -53,7 +53,7 @@ Examples:
 * Default: 1 per processor.
 * Restrictions: A whole number, minimum of 1.  `auto` means one per processor.  Anything else is reported and 1 is used.
 
-This controls how many `git` operations can execute simultaneously for commands like `sync` or `status`. If you have a lot of repositories, you might want to increase this number.
+This controls how many `git` operations can execute simultaneously for commands like `sync` or `status`. If you have a lot of repositories, you might want to increase this number. gg passes it to the [parallel](https://github.com/bpm-rocks/parallel) library as `PARALLEL_JOBS`; setting `PARALLEL_JOBS` yourself has no effect.
 
 Example `~/.ggconfig` or `.gg/config` (settings are listed before any `[section]`):
 

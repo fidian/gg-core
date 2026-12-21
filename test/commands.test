@@ -286,6 +286,54 @@ test_parallelJobsFromConfig() {
     assertContains "$output" "Ignoring invalid number of parallel jobs: nope"
 }
 
+# Control-C stops every running job and then gg.
+test_controlCStopsJobs() {
+    local count i pid status
+
+    makeRemote alpha
+    makeRemote beta
+    setManifest "$(manifestEntry alpha)
+$(manifestEntry beta)"
+    initGroup
+    run gg sync
+    assertEquals 0 "$result" "$output"
+
+    # Job control puts gg in its own process group, where SIGINT is not
+    # ignored, like a command started in a terminal.
+    set -m
+    GG_PARALLEL_JOBS=4 gg run sh -c 'echo "$$" >> "$1/pids"; exec sleep 30' sh "$T" > "$T/run.log" 2>&1 &
+    pid=$!
+    set +m
+
+    # Four jobs: alpha, beta, .gg/gg-core and .gg/manifest.
+    for i in $(seq 1 100); do
+        count=$(cat "$T/pids" 2> /dev/null | wc -l)
+        [[ "$count" -lt 4 ]] || break
+        sleep 0.1
+    done
+
+    assertEquals 4 "$((count))" "jobs did not start"
+
+    # Control-C sends SIGINT to the whole process group.
+    kill -INT -- "-$pid"
+    status=0
+    wait "$pid" || status=$?
+    assertEquals 130 "$status" "gg should stop because of SIGINT"
+
+    # Before Bash 4.3, background jobs can not stop ignoring SIGINT, so a
+    # program that does not set up its own SIGINT handling (git does) keeps
+    # running there.
+    while read -r i; do
+        if kill -0 "$i" 2> /dev/null; then
+            kill "$i"
+
+            if [[ "${BASH_VERSINFO[0]}" -gt 4 ]] || [[ "${BASH_VERSINFO[0]}" -eq 4 && "${BASH_VERSINFO[1]}" -ge 3 ]]; then
+                fail "job $i is still running"
+            fi
+        fi
+    done < "$T/pids"
+}
+
 test_helpInGroupListsCoreCommands() {
     setManifest ""
     initGroup
