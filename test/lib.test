@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Tests share variables through the helpers ($T, $output, $result) and
 # define functions that gg-core calls by name.
-# shellcheck disable=SC2034,SC2154,SC2329
+# Single-quoted scripts for "sh -c" and "bash -c" are intended (SC2016).
+# shellcheck disable=SC2016,SC2034,SC2154,SC2317,SC2329
 # Unit tests for the command registry, project helpers and parallelize.
 
 test_commandRunCallsCommand() {
@@ -70,7 +71,8 @@ test_projectPathIsSafeAccepts() {
 test_projectPathIsSafeRejects() {
     loadCoreLibraries
 
-    for path in "" /etc /tmp/x .. ../x a/../../x a/.. -x --upload-pack .git a/.git/hooks a/.GIT "a\\b" C:/x c:x .gg .gg/x .gg/gg-core $'a\n../b'; do
+    for path in "" /etc /tmp/x .. ../x a/../../x a/.. -x --upload-pack .git a/.git/hooks a/.GIT "a\\b" C:/x c:x .gg .gg/x .gg/gg-core $'a\n../b' \
+        ./.gg/x a//.gg .GG/x a/.Gg/b ./.gg/gg-core .git. ".gg " "a/.git. ." . ./ .// a/./.git; do
         if projectPathIsSafe proj "$path"; then
             fail "should reject: $path"
         fi
@@ -79,6 +81,26 @@ test_projectPathIsSafeRejects() {
     if projectPathIsSafe .gg/gg-core .gg/manifest; then
         fail "should reject a gg path that does not match the name"
     fi
+}
+
+# Symbolic links could point outside the group or into .gg, so a path
+# through an existing symbolic link is refused.
+test_projectPathIsSafeRejectsSymlinks() {
+    loadCoreLibraries
+    mkdir -p real/dir .gg/gg-core
+    ln -s "$T/home" outside
+    ln -s .gg inner
+    ln -s real/dir dirLink
+    ln -s .. up
+
+    for path in outside outside/x inner/gg-core real/../outside dirLink/new real/dir/../../up/x up/x; do
+        if projectPathIsSafe proj "$path"; then
+            fail "should reject: $path"
+        fi
+    done
+
+    projectPathIsSafe proj real/dir/new || fail "should accept a real folder"
+    projectPathIsSafe proj not/there/yet || fail "should accept missing folders"
 }
 
 test_getProjectPath() {

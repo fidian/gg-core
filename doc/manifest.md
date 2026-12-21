@@ -56,8 +56,8 @@ The path is the destination directory where the repository should be checked out
 
 * Absolute paths, such as `/srv/project` or `C:/project`.
 * Paths with a `..` part, such as `../project` or `a/../../b`.
-* Paths with a `.git` part, such as `project/.git/hooks`.
-* Paths inside `.gg/`, which belongs to `gg`.
+* Paths with a `.git` or `.gg` part in any upper or lower case, such as `project/.git/hooks` or `./.GG/x`.  The `.gg/` folder belongs to `gg`.
+* Paths that go through a symbolic link that already exists, such as `link/project` when `link` is a symbolic link.  It could point anywhere.
 * Paths that start with `-` or contain a backslash.
 
 Examples:

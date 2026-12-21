@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Tests share variables through the helpers ($T, $output, $result) and
 # define functions that gg-core calls by name.
-# shellcheck disable=SC2034,SC2154,SC2329
+# Single-quoted scripts for "sh -c" and "bash -c" are intended (SC2016).
+# shellcheck disable=SC2016,SC2034,SC2154,SC2317,SC2329
 # Tests for the commands, run through the gg loader with throwaway
 # repositories.
 
@@ -93,8 +94,6 @@ test_syncUsesUpdatedCoreRightAway() {
     makeRemote alpha
     setManifest "$(manifestEntry alpha)"
     initGroup
-    # The $1 in the sed expression is literal.
-    # shellcheck disable=SC2016
     (
         cd "$T/core" &&
             sed 's/status "Synchronizing \$1"/status "NEW CORE syncing $1"/' commands/sync > sync.new &&

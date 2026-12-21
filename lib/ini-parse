@@ -77,7 +77,7 @@ ini-parse() {
 
             KEY=$(trim "$KEY")
 
-            if [[ ! -z "$KEY" ]]; then
+            if [[ -n "$KEY" ]]; then
                 VALUE=$(trim "$VALUE")
                 eval "$(ini-key-name "$PREFIX" "$SECTION")[\${#$(ini-key-name "$PREFIX" "$SECTION")[@]}]=\"\$KEY\""
                 eval "$(ini-key-name "$PREFIX" "$SECTION" "$KEY")=\$VALUE"

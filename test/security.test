@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Tests share variables through the helpers ($T, $output, $result) and
 # define functions that gg-core calls by name.
-# shellcheck disable=SC2034,SC2154,SC2329
+# Single-quoted scripts for "sh -c" and "bash -c" are intended (SC2016).
+# shellcheck disable=SC2016,SC2034,SC2154,SC2317,SC2329
 # Tests for manifests that try to run commands or write outside the group.
 # Manifests come from a repository that someone else may control.
 
@@ -69,6 +70,27 @@ path=-dash"
     assertMissing "$T/escaped"
     run gg status
     assertEquals 6 "$result" "$output"
+}
+
+# A symbolic link inside the group (for example one committed in a project)
+# must not let a manifest path escape.
+test_manifestPathsCannotFollowSymlinks() {
+    makeRemote alpha
+    setManifest "[link]
+remote=$T/remotes/alpha.git
+path=up/escaped
+
+[meta]
+remote=$T/remotes/alpha.git
+path=meta/evil"
+    initGroup
+    ln -s .. up
+    ln -s .gg meta
+    run gg sync
+    assertEquals 2 "$result" "$output"
+    assertContains "$output" "*** Refusing unsafe path for link: up/escaped"
+    assertMissing "$T/escaped"
+    assertMissing .gg/evil
 }
 
 # Existing repositories outside the group must not be changed either, for
