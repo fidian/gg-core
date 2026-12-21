@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 # Determines if we should run a command for a project or if it is filtered out.
 #
+# Uses projectForEachSet to pick a set of projects:
+#
+# * "all" or unset - gg's own repositories and the manifest's projects.
+# * "projects" - only the projects in the manifest.
+# * "tools" - only gg's own repositories (.gg/gg-core and .gg/manifest).
+#
 # $1 - The project name
 #
 # Returns 0 (success) when we should run the command, any other value otherwise.
@@ -10,6 +16,14 @@ projectFilter() {
     # Exclude the default section in the INI file, which is the catch-all for
     # general config settings.
     if [[ "$1" == "default" ]]; then
+        return 1
+    fi
+
+    if projectIsTool "$1"; then
+        if [[ "${projectForEachSet-all}" == "projects" ]]; then
+            return 1
+        fi
+    elif [[ "${projectForEachSet-all}" == "tools" ]]; then
         return 1
     fi
 

@@ -2,6 +2,7 @@
 # Iterate over each defined project and call a command.
 #
 # $1 - The command to call.
+# $2-$@ - Arguments to pass to the command before the project name.
 #
 # The command is called with the project name, as in
 #
@@ -10,10 +11,13 @@
 # The command itself may determine the path and other factors based on the
 # project name.
 #
+# Which projects are used depends on projectForEachSet (see projectFilter).
+# Callers may set it with "local projectForEachSet=projects".
+#
 # Returns the number of commands that failed.  When there are no errors, this
 # returns 0.
 projectForEach() {
-    local cmd jobs project
+    local cmd jobs project quotedProject
 
     jobs=()
     printf -v cmd "%q " "$@"
@@ -22,11 +26,34 @@ projectForEach() {
     # shellcheck disable=SC2154
     for project in "${gg_manifest[@]}"; do
         if projectFilter "$project"; then
-            jobs[${#jobs[@]}]="echo \"\$($cmd \"$project\" 2>&1)\""
+            # The project name comes from the manifest. Quote it because
+            # the job is run with eval.
+            printf -v quotedProject "%q" "$project"
+            jobs[${#jobs[@]}]="projectForEachJob $cmd$quotedProject"
         fi
     done
 
     if [[ "${#jobs[@]}" -gt 0 ]]; then
         parallelize "${jobs[@]}"
     fi
+}
+
+
+# Runs one job for projectForEach. The output is collected and written all
+# at once so the output from parallel jobs does not get mixed together.
+#
+# $@ - Command and arguments.
+#
+# Returns the command's return code.
+projectForEachJob() {
+    local output result
+
+    result=0
+    output=$("$@" 2>&1) || result=$?
+
+    if [[ -n "$output" ]]; then
+        printf '%s\n' "$output"
+    fi
+
+    return "$result"
 }

@@ -1,0 +1,257 @@
+#!/usr/bin/env bash
+# Tests share variables through the helpers ($T, $output, $result) and
+# define functions that gg-core calls by name.
+# shellcheck disable=SC2034,SC2154,SC2329
+# Unit tests for the command registry, project helpers and parallelize.
+
+test_commandRunCallsCommand() {
+    loadCoreLibraries
+    testCommand() {
+        echo "args: $*"
+    }
+    commandAdd testcmd testCommand
+    run commandRun testcmd a "b c"
+    assertEquals 0 "$result"
+    assertEquals "args: a b c" "$output"
+}
+
+test_commandRunUnknownCommand() {
+    loadCoreLibraries
+    run commandRun nope
+    assertEquals 1 "$result"
+    assertContains "$output" 'Sorry, "nope" is not a known command.'
+}
+
+# Bug: the command name was used in an indirect expansion, so a subscript
+# could run code or cause a "bad substitution" error.
+test_commandRunRejectsOddNames() {
+    loadCoreLibraries
+
+    for name in "x[\$(touch $T/pwned)]" "a b" "a-b" ""; do
+        run commandRun "$name"
+        assertEquals 1 "$result" "name: $name"
+        assertContains "$output" "is not a known command"
+    done
+
+    assertMissing "$T/pwned"
+}
+
+test_commandHelpListsCommandsSorted() {
+    loadCoreLibraries
+    run commandHelp
+    assertEquals 0 "$result"
+    assertContains "$output" "checkout [BRANCH]"
+    assertContains "$output" "run COMMAND [ARGS]"
+    # Sorted by command name: checkout, help, init, pull, run, status, sync
+    assertEquals "checkout help init pull run status sync" "$(printf '%s\n' "$output" | awk '/^   [a-z]/ { printf "%s%s", sep, $1; sep = " " }')"
+}
+
+test_minVersionCheck() {
+    run bash -c 'programName=gg; programVersion=1; . "$GG_CORE_DIR/lib/min-version-check"; echo still running'
+    assertEquals 1 "$result"
+    assertContains "$output" "gg requires version 2"
+    assertNotContains "$output" "still running"
+    run bash -c 'programName=gg; programVersion=2; . "$GG_CORE_DIR/lib/min-version-check"; echo still running'
+    assertEquals "still running" "$output"
+}
+
+test_projectPathIsSafeAccepts() {
+    loadCoreLibraries
+
+    for path in p project/ a/b/c ./p "with space" .hidden "~" a/.github/x a.git; do
+        projectPathIsSafe proj "$path" || fail "should accept: $path"
+    done
+
+    projectPathIsSafe .gg/gg-core .gg/gg-core || fail "should accept gg-core"
+    projectPathIsSafe .gg/manifest .gg/manifest || fail "should accept manifest"
+}
+
+# Bug: manifest paths could point anywhere, such as ../other or /etc.
+test_projectPathIsSafeRejects() {
+    loadCoreLibraries
+
+    for path in "" /etc /tmp/x .. ../x a/../../x a/.. -x --upload-pack .git a/.git/hooks a/.GIT "a\\b" C:/x c:x .gg .gg/x .gg/gg-core $'a\n../b'; do
+        if projectPathIsSafe proj "$path"; then
+            fail "should reject: $path"
+        fi
+    done
+
+    if projectPathIsSafe .gg/gg-core .gg/manifest; then
+        fail "should reject a gg path that does not match the name"
+    fi
+}
+
+test_getProjectPath() {
+    loadCoreLibraries
+    ini-parse gg_manifest $'[good]\npath=good\n\n[bad]\npath=../bad\n\n[none]\nremote=x'
+    run getProjectPath good
+    assertEquals 0 "$result"
+    assertEquals "good" "$output"
+    run getProjectPath none
+    assertEquals 0 "$result"
+    assertEquals "" "$output"
+    run getProjectPath bad
+    assertEquals 1 "$result"
+    assertEquals "*** Refusing unsafe path for bad: ../bad" "$output"
+    assertEquals "" "$(getProjectPath bad 2> /dev/null)"
+}
+
+test_projectFilterSetsAndTags() {
+    loadCoreLibraries
+    ini-parse gg_manifest $'[a]\ntags=red, blue\n\n[b]\ntags=green\n\n[c]\npath=c'
+    projectFilter default && fail "default section must be skipped"
+    projectFilter .gg/gg-core || fail "all includes tools"
+    projectFilter a || fail "all includes projects"
+    projectForEachSet=projects
+    projectFilter .gg/manifest && fail "projects excludes tools"
+    projectFilter a || fail "projects includes projects"
+    projectForEachSet=tools
+    projectFilter .gg/manifest || fail "tools includes tools"
+    projectFilter a && fail "tools excludes projects"
+    unset projectForEachSet
+    GG_FILTER_TAGS="blue,yellow"
+    projectFilter a || fail "a has blue"
+    projectFilter b && fail "b has no matching tag"
+    projectFilter c && fail "c has no tags"
+    GG_FILTER_TAGS="green pink"
+    projectFilter b || fail "b has green"
+    true
+}
+
+test_projectForEachPassesArgumentsAndName() {
+    loadCoreLibraries
+    ini-parse gg_manifest $'[one]\n\n[two words]'
+    eachCommand() {
+        echo "[$1] [$2] [$3]"
+    }
+    GG_PARALLEL_JOBS=1
+    projectForEachSet=projects
+    run projectForEach eachCommand "a b" "c'd"
+    assertEquals 0 "$result"
+    assertContains "$output" "[a b] [c'd] [one]"
+    assertContains "$output" "[a b] [c'd] [two words]"
+}
+
+# Bug: the project name from the manifest was put into an eval without
+# quoting, so a section name could run code.
+test_projectForEachDoesNotRunCodeInProjectNames() {
+    loadCoreLibraries
+    ini-parse gg_manifest "[x\$(touch $T/pwned1)]
+
+[y\"; touch $T/pwned2; \"]
+
+[z\`touch $T/pwned3\`]"
+    eachCommand() {
+        echo "project: $1"
+    }
+    projectForEachSet=projects
+    run projectForEach eachCommand
+    assertEquals 0 "$result"
+    assertMissing "$T/pwned1"
+    assertMissing "$T/pwned2"
+    assertMissing "$T/pwned3"
+    assertContains "$output" "project: x\$(touch $T/pwned1)"
+}
+
+# Bug: every job was wrapped in echo, so failures were never counted and gg
+# always exited with 0.
+test_projectForEachReturnsNumberOfFailures() {
+    loadCoreLibraries
+    ini-parse gg_manifest $'[a]\n\n[b]\n\n[c]'
+    eachCommand() {
+        echo "ran $1"
+        [[ "$1" == "b" ]]
+    }
+    projectForEachSet=projects
+    run projectForEach eachCommand
+    assertEquals 2 "$result"
+    assertContains "$output" "ran a"
+    assertContains "$output" "ran c"
+}
+
+test_parallelizeCountsFailures() {
+    loadCoreLibraries
+    GG_PARALLEL_JOBS=2
+    run parallelize "exit 0" "exit 1" "exit 3" "true" "false"
+    assertEquals 3 "$result"
+}
+
+# Bug: with "set -e" (as the loader uses), "wait -n" returning a failed
+# job's status stopped gg before the other jobs were waited for.
+test_parallelizeWorksWithErrexit() {
+    loadCoreLibraries
+    GG_PARALLEL_JOBS=3
+    run bash -c 'set -eEu -o pipefail; programName=gg; programVersion=2; for f in "$GG_CORE_DIR"/lib/*; do . "$f"; done
+        getConfig() { echo "${2-}"; }
+        parallelize "exit 1" "sleep 1; echo slow-done" "exit 2"
+        echo "not reached"'
+    assertEquals 2 "$result" "$output"
+    assertEquals "slow-done" "$output"
+}
+
+test_parallelizeRunsAllJobsWithOneAtATime() {
+    loadCoreLibraries
+    GG_PARALLEL_JOBS=1
+    parallelize "echo 1 >> '$T/out'" "echo 2 >> '$T/out'" "echo 3 >> '$T/out'"
+    assertEquals "1 2 3" "$(tr '\n' ' ' < "$T/out" | sed 's/ $//')"
+}
+
+# Bug: the old SIGINT trap was saved with "trap - SIGINT", which removed it
+# instead of reading it, so it was never restored.
+test_parallelizeRestoresIntTrap() {
+    loadCoreLibraries
+    trap 'echo interrupted' SIGINT
+
+    if [[ "$(trap -p SIGINT)" != *interrupted* ]]; then
+        echo "SKIP: SIGINT was ignored when this shell started, so it cannot be trapped"
+
+        return 0
+    fi
+
+    parallelize "true"
+    assertEquals "trap -- 'echo interrupted' SIGINT" "$(trap -p SIGINT)"
+    trap - SIGINT
+    parallelize "true"
+    assertEquals "" "$(trap -p SIGINT)"
+}
+
+test_parallelizeGetLimit() {
+    loadCoreLibraries
+    ini-parse gg_config $'parallel.jobs=3'
+    assertEquals 3 "$(parallelizeGetLimit)"
+    GG_PARALLEL_JOBS=7
+    assertEquals 7 "$(parallelizeGetLimit)"
+    GG_PARALLEL_JOBS=0
+    assertEquals 1 "$(parallelizeGetLimit)"
+    GG_PARALLEL_JOBS=08
+    assertEquals 8 "$(parallelizeGetLimit)"
+    GG_PARALLEL_JOBS=auto
+    case "$(parallelizeGetLimit)" in
+        "" | *[!0-9]* | 0) fail "auto should give a positive number" ;;
+    esac
+}
+
+# Bug: the job limit was compared with -lt, which evaluates the value as an
+# arithmetic expression and can run code from a subscript.
+test_parallelizeGetLimitRejectsNonNumbers() {
+    loadCoreLibraries
+
+    for value in "a[\$(touch $T/pwned)]" "2+2" "x" "-3"; do
+        GG_PARALLEL_JOBS=$value
+        run parallelizeGetLimit
+        assertEquals 0 "$result"
+        assertContains "$output" "Ignoring invalid number of parallel jobs"
+        assertEquals 1 "$(parallelizeGetLimit 2> /dev/null)"
+    done
+
+    assertMissing "$T/pwned"
+}
+
+test_projectBranchIsSafe() {
+    loadCoreLibraries
+    projectBranchIsSafe "" || fail "empty is fine"
+    projectBranchIsSafe "feature/x-y" || fail "normal branch"
+    projectBranchIsSafe "-b" && fail "option"
+    projectBranchIsSafe "--orphan=x" && fail "long option"
+    true
+}

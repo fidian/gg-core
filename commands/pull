@@ -9,9 +9,31 @@ EOF
 }
 
 
-# Pull in changes for all projects
+# Pull in changes for all projects.
+#
+# The manifest and gg-core are pulled first and then loaded again, so new
+# projects and new commands are used right away (gg-core issue #1).
+#
+# Returns the number of failed projects (at most 254).
+#
+# projectForEachSet is read by projectFilter (Bash variables are dynamically
+# scoped), which ShellCheck cannot see.
+# shellcheck disable=SC2034
 cmdPull() {
-    projectForEach cmdPullEach
+    local failures projectForEachSet
+
+    failures=0
+    projectForEachSet=tools
+    projectForEach cmdPullEach || failures=$?
+    reloadCore
+    projectForEachSet=projects
+    projectForEach cmdPullEach || failures=$((failures + $?))
+
+    if [[ "$failures" -gt 254 ]]; then
+        failures=254
+    fi
+
+    return "$failures"
 }
 
 
@@ -22,12 +44,12 @@ cmdPull() {
 # $1 - Project identifier.
 #
 # Returns true on success, no path, or no remote (none of those are errors
-# that should skip all future work).  Otherwise this returns git's return
-# code.
+# that should skip all future work).  Returns 1 when the path, remote or
+# branch is unsafe.  Otherwise this returns git's return code.
 cmdPullEach() {
-    local cmd branch path remote
+    local path remote
 
-    path="$(getProjectConfig "$1" path)"
+    path="$(getProjectPath "$1")" || return 1
 
     if [[ -z "$path" ]]; then
         status "No path set for $1"
@@ -36,7 +58,6 @@ cmdPullEach() {
     fi
 
     if [[ ! -d "$path" ]]; then
-        branch="$(getProjectConfig "$1" branch)"
         remote="$(getProjectConfig "$1" remote)"
 
         if [[ -z "$remote" ]]; then
@@ -45,26 +66,14 @@ cmdPullEach() {
             return 0
         fi
 
-        cmd=(git clone)
+        projectClone "$1" "$path"
 
-        if [[ -z "$branch" ]]; then
-            status "Cloning $1 into $path"
-        else
-            status "Cloning $1 into $path (branch $branch)"
-            cmd[${#cmd[@]}]=--branch
-            cmd[${#cmd[@]}]=$branch
-        fi
-
-        cmd[${#cmd[@]}]=$remote
-        cmd[${#cmd[@]}]=$path
-        "${cmd[@]}"
-
-        return 0
+        return
     fi
 
     status "Pulling $1"
     (
-        cd "$path"
+        cd "$path" || return 1
         git pull
     )
 }

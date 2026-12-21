@@ -1,0 +1,150 @@
+#!/usr/bin/env bash
+# Tests share variables through the helpers ($T, $output, $result) and
+# define functions that gg-core calls by name.
+# shellcheck disable=SC2034,SC2154,SC2329
+# Tests for manifests that try to run commands or write outside the group.
+# Manifests come from a repository that someone else may control.
+
+# Bug: section names went into eval unquoted, so "gg sync" ran their code.
+test_manifestSectionNamesDoNotRunCode() {
+    makeRemote alpha
+    setManifest "[x\$(touch $T/pwned1)]
+remote=$T/remotes/alpha.git
+path=alpha
+
+[y\"; touch $T/pwned2; \"]
+path=nothing"
+    initGroup
+
+    for command in sync pull status checkout "run true"; do
+        # Word splitting is wanted for "run true".
+        # shellcheck disable=SC2086
+        gg $command > /dev/null 2>&1
+    done
+
+    assertMissing "$T/pwned1"
+    assertMissing "$T/pwned2"
+    assertExists alpha/file
+}
+
+# Bug: paths could leave the group folder.
+test_manifestPathsCannotLeaveGroup() {
+    makeRemote alpha
+    setManifest "[up]
+remote=$T/remotes/alpha.git
+path=../escaped
+
+[absolute]
+remote=$T/remotes/alpha.git
+path=$T/absolute
+
+[sneaky]
+remote=$T/remotes/alpha.git
+path=ok/../../sneaky
+
+[gitdir]
+remote=$T/remotes/alpha.git
+path=x/.git/hooks
+
+[ggdir]
+remote=$T/remotes/alpha.git
+path=.gg/evil
+
+[dash]
+remote=$T/remotes/alpha.git
+path=-dash"
+    initGroup
+    run gg sync
+    assertEquals 6 "$result" "$output"
+    assertContains "$output" "*** Refusing unsafe path for up: ../escaped"
+    assertContains "$output" "*** Refusing unsafe path for absolute: $T/absolute"
+    assertMissing "$T/escaped"
+    assertMissing "$T/absolute"
+    assertMissing "$T/sneaky"
+    assertMissing x
+    assertMissing .gg/evil
+    assertMissing ./-dash
+    run gg pull
+    assertEquals 6 "$result" "$output"
+    assertMissing "$T/escaped"
+    run gg status
+    assertEquals 6 "$result" "$output"
+}
+
+# Existing repositories outside the group must not be changed either, for
+# example by "gg run" or by sync pushing.
+test_manifestPathsCannotReachExistingRepos() {
+    makeRemote alpha
+    setManifest "[outside]
+remote=$T/remotes/alpha.git
+path=../work-alpha"
+    initGroup
+    run gg run touch touched
+    assertEquals 1 "$result" "$output"
+    assertMissing "$T/work-alpha/touched"
+}
+
+# Bug: a remote starting with "-" was read by git clone as an option, which
+# can run commands (here through core.sshCommand).
+test_manifestRemoteCannotBeAnOption() {
+    setManifest "[evil]
+remote=--config=core.sshCommand=touch $T/pwned1;false
+path=host:repo
+
+[evil2]
+remote=--upload-pack=touch $T/pwned2;false
+path=evil2"
+    initGroup
+    run gg sync
+    assertEquals 2 "$result" "$output"
+    assertContains "$output" "*** Refusing unsafe remote for evil"
+    assertMissing "$T/pwned1"
+    assertMissing "$T/pwned2"
+    run gg pull
+    assertEquals 2 "$result" "$output"
+    assertMissing "$T/pwned1"
+    assertMissing "$T/pwned2"
+}
+
+# "ext::" URLs run commands. Git blocks them by default; gg keeps them
+# blocked even when the user's config allows them.
+test_manifestRemoteExtProtocolBlocked() {
+    git config --global protocol.allow always
+    setManifest "[evil]
+remote=ext::sh -c touch% $T/pwned
+path=evil"
+    initGroup
+    run gg sync
+    assertEquals 1 "$result" "$output"
+    assertMissing "$T/pwned"
+}
+
+test_manifestBranchCannotBeAnOption() {
+    makeRemote alpha
+    setManifest "$(manifestEntry alpha)
+branch=--upload-pack=touch $T/pwned"
+    initGroup
+    run gg sync
+    assertEquals 1 "$result" "$output"
+    assertContains "$output" "*** Refusing unsafe branch for alpha"
+    assertMissing alpha
+    assertMissing "$T/pwned"
+    git clone -q "$T/remotes/alpha.git" alpha 2> /dev/null
+    run gg checkout
+    assertEquals 1 "$result" "$output"
+    assertContains "$output" "*** Refusing unsafe branch for alpha"
+}
+
+test_manifestValuesAreNotEvaluated() {
+    makeRemote alpha
+    setManifest "[alpha]
+remote=$T/remotes/alpha.git
+path=alpha\$(touch $T/pwned1)
+branch=\`touch $T/pwned2\`"
+    initGroup
+    gg sync > /dev/null 2>&1
+    gg status > /dev/null 2>&1
+    gg checkout > /dev/null 2>&1
+    assertMissing "$T/pwned1"
+    assertMissing "$T/pwned2"
+}

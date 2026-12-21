@@ -20,10 +20,19 @@ parallelizeIntTrap() {
     fi
 
     # Restore the trap and reissue the SIGINT.
-    #
-    # We want this to expand now instead of when signalled.  Also, this
-    # must set the trap to "-" if there was no previous trap.
-    # shellcheck disable=SC2064
-    trap "${parallelizeOldIntTrap:--}" SIGINT
+    parallelizeRestoreIntTrap
     kill -SIGINT $$
+}
+
+
+# Restores the SIGINT trap that was saved by parallelize.
+#
+# Returns nothing.
+parallelizeRestoreIntTrap() {
+    # shellcheck disable=SC2154
+    if [[ -n "$parallelizeOldIntTrap" ]]; then
+        eval "$parallelizeOldIntTrap"
+    else
+        trap - SIGINT
+    fi
 }

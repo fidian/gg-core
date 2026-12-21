@@ -10,9 +10,31 @@ EOF
 }
 
 
-# Synchronize projects
+# Synchronize projects.
+#
+# The manifest and gg-core are synchronized first and then loaded again, so
+# new projects and new commands are used right away (gg-core issue #1).
+#
+# Returns the number of failed projects (at most 254).
+#
+# projectForEachSet is read by projectFilter (Bash variables are dynamically
+# scoped), which ShellCheck cannot see.
+# shellcheck disable=SC2034
 cmdSync() {
-    projectForEach cmdSyncEach
+    local failures projectForEachSet
+
+    failures=0
+    projectForEachSet=tools
+    projectForEach cmdSyncEach || failures=$?
+    reloadCore
+    projectForEachSet=projects
+    projectForEach cmdSyncEach || failures=$((failures + $?))
+
+    if [[ "$failures" -gt 254 ]]; then
+        failures=254
+    fi
+
+    return "$failures"
 }
 
 
@@ -24,13 +46,13 @@ cmdSync() {
 # $1 - Project identifier.
 #
 # Returns true on success, no path, or no remote (none of those are errors
-# that should skip all future work).  Otherwise this returns
-# cmdSyncSynchronize return codes.
+# that should skip all future work).  Returns 1 when the path, remote or
+# branch is unsafe.  Otherwise this returns git's or cmdSyncSynchronize's
+# return codes.
 cmdSyncEach() {
-    local cmd branch path remote
+    local path remote
 
-    path="$(getProjectConfig "$1" path)"
-    branch="$(getProjectConfig "$1" branch)"
+    path="$(getProjectPath "$1")" || return 1
 
     if [[ -z "$path" ]]; then
         status "No path set for $1"
@@ -47,22 +69,10 @@ cmdSyncEach() {
             return 0
         fi
 
-        cmd=(git clone)
-
-        if [[ -z "$branch" ]]; then
-            status "Cloning $1 into $path"
-        else
-            status "Cloning $1 into $path (branch $branch)"
-            cmd[${#cmd[@]}]=--branch
-            cmd[${#cmd[@]}]=$branch
-        fi
-
-        cmd[${#cmd[@]}]=$remote
-        cmd[${#cmd[@]}]=$path
-        "${cmd[@]}"
+        projectClone "$1" "$path" || return
         cmdSyncSynchronize "$path"
 
-        return 0
+        return
     fi
 
     status "Synchronizing $1"
@@ -109,8 +119,14 @@ cmdSyncSynchronize() {
     (
         local head ref remote remoteBranch remoteRef
 
-        cd "$1"
-        ref=$(git symbolic-ref HEAD)
+        cd "$1" || return 1
+
+        if ! ref=$(git symbolic-ref -q HEAD); then
+            echo "Not on a branch (detached HEAD).  Check out a branch first."
+
+            return 1
+        fi
+
         head=${ref#refs/heads/}
         remote=$(git config "branch.$head.remote" || echo "")
 
@@ -125,8 +141,8 @@ EOF
         remoteBranch=${remoteRef#refs/heads/}
 
         # Update history
-        git fetch
-        
+        git fetch || return
+
         # Attempt to just pull when there's no changes
         if [[ "$(git merge-base "$remote/$remoteBranch" HEAD)" == "$(git rev-parse HEAD)" ]]; then
             git merge --ff "$remote/$remoteBranch"

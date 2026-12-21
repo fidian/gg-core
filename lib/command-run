@@ -10,11 +10,15 @@
 commandRun() {
     local command
 
-    command=commandList_$1
+    command=commandList_${1-}
 
-    if [[ -z "${!command-}" ]]; then
+    # Only letters, numbers and underscores make a valid variable name. Other
+    # characters, such as "[", could make the indirect expansion run code.
+    if [[ -z "${1-}" || "$1" == *[!a-zA-Z0-9_]* ]] || [[ -z "${!command-}" ]]; then
+        # programName comes from the gg loader.
+        # shellcheck disable=SC2154
         cat >&2 <<EOF
-Sorry, "$1" is not a known command.
+Sorry, "${1-}" is not a known command.
 
 See: $programName help
 EOF

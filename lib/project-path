@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+# Gets the path for a project and makes sure it is safe to use.
+#
+# Manifests can come from anyone, so a path may not leave the group's folder
+# or point inside gg's own folder or a .git folder. These are refused:
+#
+# * Absolute paths, such as "/etc" or "C:/Windows".
+# * Paths with a ".." component, such as "../other" or "a/../../b".
+# * Paths with a ".git" component (any case), such as "project/.git/hooks".
+# * Paths starting with ".gg/", except gg's own ".gg/gg-core" and
+#   ".gg/manifest" entries.
+# * Paths starting with "-" (they could be read as options) or containing
+#   a backslash or a newline.
+#
+# $1 - Project name.
+#
+# Writes the path to stdout. Writes nothing when no path is set.
+#
+# Returns 0 when the path is safe or not set. Returns 1 and shows a status
+# message on stderr when the path is refused.
+getProjectPath() {
+    local path
+
+    path=$(getProjectConfig "$1" path)
+
+    if [[ -z "$path" ]]; then
+        return 0
+    fi
+
+    if ! projectPathIsSafe "$1" "$path"; then
+        # Written to stderr because callers capture stdout for the path.
+        status "Refusing unsafe path for $1: $path" >&2
+
+        return 1
+    fi
+
+    echo "$path"
+}
+
+
+# Checks a project path. See getProjectPath for the rules.
+#
+# $1 - Project name.
+# $2 - Path.
+#
+# Returns 0 when the path is safe, 1 otherwise.
+projectPathIsSafe() {
+    local component components oldIfs
+
+    case "$2" in
+        "" | /* | -* | *\\* | [A-Za-z]:* | *$'\n'*)
+            return 1
+            ;;
+    esac
+
+    oldIfs=$IFS
+    IFS=/
+    read -r -a components <<< "$2"
+    IFS=$oldIfs
+
+    for component in "${components[@]}"; do
+        case "$component" in
+            .. | [.][gG][iI][tT])
+                return 1
+                ;;
+        esac
+    done
+
+    if [[ "${components[0]}" == ".gg" ]]; then
+        if [[ "$1" != "$2" ]] || ! projectIsTool "$1"; then
+            return 1
+        fi
+    fi
+
+    return 0
+}
+
+
+# Determines if a project is one of gg's own repositories (the manifest
+# and gg-core) instead of a project from the manifest.
+#
+# $1 - Project name.
+#
+# Returns 0 for gg's own repositories, 1 otherwise.
+projectIsTool() {
+    [[ "$1" == ".gg/gg-core" || "$1" == ".gg/manifest" ]]
+}

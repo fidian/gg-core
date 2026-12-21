@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Stops gg when the loader is too old for this gg-core. programName and
+# programVersion come from the gg loader.
+# shellcheck disable=SC2154
 
 minVersion=2
 

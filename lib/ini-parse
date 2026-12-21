@@ -12,7 +12,7 @@
 # Parameters:
 #     $1: The string to encode.
 encode-string() {
-    local C OUT
+    local C IN OUT
 
     IN="$1"
     OUT=
@@ -44,7 +44,7 @@ encode-string() {
 #     $1: Prefix for variables.
 #     $2: INI file contents
 ini-parse() {
-    local KEY OLD_IFS PREFIX SECTION VALUE
+    local KEY LINE OLD_IFS PREFIX SECTION VALUE
 
     OLD_IFS=$IFS
     IFS=$'\n'
@@ -53,7 +53,7 @@ ini-parse() {
 
     eval "${PREFIX}=()"
 
-    while read LINE; do
+    while read -r LINE; do
         LINE=$(trim "$LINE")
 
         # Eliminate comments
@@ -66,9 +66,15 @@ ini-parse() {
             eval "$(ini-key-name "$PREFIX" "$SECTION")=()"
             eval "${PREFIX}[\${#${PREFIX}[@]}]=\"\$SECTION\""
         elif [[ -n "$LINE" ]]; then
-            IFS="="
-            read KEY VALUE <<< "$LINE"
-            IFS=$'\n'
+            # Split on the first "=". Using "read" with IFS="=" would drop
+            # a trailing "=" from the value.
+            KEY=${LINE%%=*}
+            VALUE=
+
+            if [[ "$KEY" != "$LINE" ]]; then
+                VALUE=${LINE#*=}
+            fi
+
             KEY=$(trim "$KEY")
 
             if [[ ! -z "$KEY" ]]; then

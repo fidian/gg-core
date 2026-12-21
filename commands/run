@@ -4,23 +4,31 @@ commandAdd run cmdRun
 
 cmdRunHelp() {
     cat <<EOF
-   run <command> [args]                                      
+   run COMMAND [ARGS]
                       Executes a command in each repository.
 EOF
 }
 
 
-# Synchronize projects
+# Run a command in every project.
+#
+# $@ - The command and its arguments.
+#
+# Returns 1 when no command was given, otherwise the number of projects
+# where the command failed (at most 254).
 cmdRun() {
     local quoted
-    printf -v quoted "%q " "$@"
 
-    if [[ -z "$quoted" ]]; then
+    if [[ "$#" -eq 0 ]]; then
         status "Need the command to run"
-    else
-        eval "cmdRunEach() { cmdRunEachSetup \"\$1\" && $quoted; }"
-        projectForEach cmdRunEach
+
+        return 1
     fi
+
+    # Every argument is quoted, so the eval only defines the function.
+    printf -v quoted "%q " "$@"
+    eval "cmdRunEach() { cmdRunEachSetup \"\$1\" && $quoted; }"
+    projectForEach cmdRunEach
 }
 
 
@@ -32,7 +40,7 @@ cmdRun() {
 cmdRunEachSetup() {
     local path
 
-    path="$(getProjectConfig "$1" path)"
+    path="$(getProjectPath "$1")" || return 1
 
     if [[ -z "$path" ]]; then
         status "No path set for $1"

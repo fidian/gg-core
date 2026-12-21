@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Loads gg-core and the manifest again, after they were updated by sync or
+# pull. This lets new projects and changed commands take effect without
+# running the command a second time (gg-core issue #1).
+#
+# The gg loader provides loadCore. Bash copies a function before running it,
+# so redefining the command that is running is safe.
+#
+# Returns nothing.
+reloadCore() {
+    if declare -F loadCore > /dev/null; then
+        loadCore
+    fi
+}

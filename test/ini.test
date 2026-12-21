@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+# Tests share variables through the helpers ($T, $output, $result) and
+# define functions that gg-core calls by name.
+# shellcheck disable=SC2034,SC2154,SC2329
+# Unit tests for lib/ini-parse, lib/get-config and lib/get-project-config.
+
+iniValue() {
+    local name
+
+    name=$(ini-key-name "$1" "$2" "$3")
+    echo "${!name-UNSET}"
+}
+
+test_iniParseSectionsKeysAndValues() {
+    loadCoreLibraries
+    ini-parse t $'[one]\na=1\n  b  =  two words  \n\n[two]\nc=3'
+    assertEquals "one two" "${t[*]}"
+    assertEquals "1" "$(iniValue t one a)"
+    assertEquals "two words" "$(iniValue t one b)"
+    assertEquals "3" "$(iniValue t two c)"
+    assertEquals "UNSET" "$(iniValue t two a)"
+}
+
+test_iniParseSkipsComments() {
+    loadCoreLibraries
+    ini-parse t $'[s]\n# a=1\n; b=2\n   # c=3\nd=4'
+    assertEquals "UNSET" "$(iniValue t s a)"
+    assertEquals "UNSET" "$(iniValue t s b)"
+    assertEquals "UNSET" "$(iniValue t s c)"
+    assertEquals "4" "$(iniValue t s d)"
+}
+
+test_iniParseKeepsEqualsInValues() {
+    loadCoreLibraries
+    ini-parse t $'[s]\nurl=https://example.com/?a=b'
+    assertEquals "https://example.com/?a=b" "$(iniValue t s url)"
+}
+
+# Bug: "read" with IFS="=" dropped a trailing "=" from values.
+test_iniParseKeepsTrailingEquals() {
+    loadCoreLibraries
+    ini-parse t $'[s]\ntoken=YWJjZA==\nlast=x='
+    assertEquals "YWJjZA==" "$(iniValue t s token)"
+    assertEquals "x=" "$(iniValue t s last)"
+}
+
+# Bug: "read" without -r removed backslashes.
+test_iniParseKeepsBackslashes() {
+    loadCoreLibraries
+    ini-parse t '[s]
+path=a\b\\c'
+    assertEquals 'a\b\\c' "$(iniValue t s path)"
+}
+
+test_iniParseLaterValuesOverwrite() {
+    loadCoreLibraries
+    ini-parse t $'[s]\nk=1\nk=2'
+    assertEquals "2" "$(iniValue t s k)"
+}
+
+test_iniParseDoesNotRunCodeInNamesOrValues() {
+    loadCoreLibraries
+    ini-parse t "[\$(touch $T/pwned1)\`touch $T/pwned2\`\"]
+k\$(touch $T/pwned3)=\$(touch $T/pwned4)\"'
+"
+    assertMissing "$T/pwned1"
+    assertMissing "$T/pwned2"
+    assertMissing "$T/pwned3"
+    assertMissing "$T/pwned4"
+    assertEquals "\$(touch $T/pwned1)\`touch $T/pwned2\`\"" "${t[0]}"
+    assertEquals "\$(touch $T/pwned4)\"'" "$(iniValue t "${t[0]}" "k\$(touch $T/pwned3)")"
+}
+
+test_encodeStringAndKeyName() {
+    loadCoreLibraries
+    assertEquals "612d5f" "$(encode-string "a-_")"
+    assertEquals "p" "$(ini-key-name p "" "")"
+    assertEquals "p__61" "$(ini-key-name p a)"
+    assertEquals "p__61__62" "$(ini-key-name p a b)"
+}
+
+test_trim() {
+    loadCoreLibraries
+    assertEquals "a b" "$(trim $' \t a b \r\n ')"
+    assertEquals "" "$(trim "   ")"
+}
+
+test_getConfigUsesDefault() {
+    loadCoreLibraries
+    ini-parse gg_config $'parallel.jobs=4'
+    assertEquals "4" "$(getConfig parallel.jobs 9)"
+    assertEquals "9" "$(getConfig missing 9)"
+}
+
+test_getProjectConfigFallsBackToDefaultSection() {
+    loadCoreLibraries
+    ini-parse gg_manifest $'[default]\nbranch=main\n\n[p]\npath=p\n\n[q]\nbranch=dev'
+    assertEquals "main" "$(getProjectConfig p branch)"
+    assertEquals "dev" "$(getProjectConfig q branch)"
+    assertEquals "" "$(getProjectConfig q path)"
+}
+
+test_manifestLoadReadsConfigFiles() {
+    loadCoreLibraries
+    metaDir=$T/.gg
+    mkdir -p "$metaDir/manifest"
+    printf '[p]\npath=p\n' > "$metaDir/manifest/manifest.ini"
+    printf 'parallel.jobs=3\nfilter.tags=a\n' > "$HOME/.ggconfig"
+    printf 'parallel.jobs=5\n' > "$metaDir/config"
+    manifestLoad
+    assertEquals ".gg/gg-core .gg/manifest p" "${gg_manifest[*]}"
+    assertEquals "5" "$(getConfig parallel.jobs)"
+    assertEquals "a" "$(getConfig filter.tags)"
+}
+
+test_manifestLoadReportsMissingManifest() {
+    loadCoreLibraries
+    metaDir=$T/.gg
+    run manifestLoad
+    assertEquals 1 "$result"
+    assertContains "$output" "Manifest file is missing"
+}

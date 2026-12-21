@@ -14,7 +14,7 @@ manifestLoad() {
     manifest="${metaDir-}/manifest/manifest.ini"
 
     if [[ ! -f "$manifest" ]]; then
-        cat <<EOF
+        cat >&2 <<EOF
 Manifest file is missing.
 
 Expected one at $manifest

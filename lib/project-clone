@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Clones a project that is not checked out yet.
+#
+# The remote and branch come from the manifest, so they are checked before
+# they are given to git:
+#
+# * A remote or branch starting with "-" is refused because git would read it
+#   as an option (such as "--upload-pack=COMMAND" or "--config=...").
+# * "--" separates options from the remote and path.
+# * The "ext" and "fd" remote helpers are turned off. "ext::" URLs run
+#   commands. Git already blocks "ext" by default, but this keeps it blocked
+#   even if the user's git config allows it.
+#
+# $1 - Project name.
+# $2 - Path, already checked with getProjectPath.
+#
+# Returns 0 when cloned, 1 when the remote or branch is refused, otherwise
+# git's return code.
+projectClone() {
+    local branch cmd remote
+
+    branch="$(getProjectConfig "$1" branch)"
+    remote="$(getProjectConfig "$1" remote)"
+
+    if [[ "$remote" == -* ]]; then
+        status "Refusing unsafe remote for $1: $remote"
+
+        return 1
+    fi
+
+    if ! projectBranchIsSafe "$branch"; then
+        status "Refusing unsafe branch for $1: $branch"
+
+        return 1
+    fi
+
+    cmd=(git -c protocol.ext.allow=never -c protocol.fd.allow=never clone)
+
+    if [[ -z "$branch" ]]; then
+        status "Cloning $1 into $2"
+    else
+        status "Cloning $1 into $2 (branch $branch)"
+        cmd[${#cmd[@]}]=--branch
+        cmd[${#cmd[@]}]=$branch
+    fi
+
+    cmd[${#cmd[@]}]=--
+    cmd[${#cmd[@]}]=$remote
+    cmd[${#cmd[@]}]=$2
+    "${cmd[@]}"
+}
+
+
+# Checks that a branch name will not be read as an option by git.
+#
+# $1 - Branch name, may be empty.
+#
+# Returns 0 when safe or empty, 1 otherwise.
+projectBranchIsSafe() {
+    [[ "$1" != -* ]]
+}

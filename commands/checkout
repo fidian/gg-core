@@ -6,15 +6,32 @@ cmdCheckoutHelp() {
     cat <<EOF
    checkout [BRANCH]  Checks out the specified branch. If the branch does not
                       exist, git errors. If no branch is specified, the default
-                      branch for the repository is checked out.
+                      branch for the repository is checked out. The manifest
+                      and gg-core repositories are not changed.
 EOF
 }
 
 
 # Check out a specified branch or the repository's default branch.
 #
+# Only the projects in the manifest are changed. The manifest and gg-core
+# repositories stay on their branches (gg-core issue #9).
+#
 # $1 - Branch name, optional.
+#
+# projectForEachSet is read by projectFilter (Bash variables are dynamically
+# scoped), which ShellCheck cannot see.
+# shellcheck disable=SC2034
 cmdCheckout() {
+    local projectForEachSet
+
+    if ! projectBranchIsSafe "${1-}"; then
+        status "Refusing branch name that starts with '-': $1"
+
+        return 1
+    fi
+
+    projectForEachSet=projects
     projectForEach cmdCheckoutEach "${1-}"
 }
 
@@ -28,16 +45,23 @@ cmdCheckout() {
 # happen: the project has no path, the project folder doesn't exist, the
 # project isn't checked out, when the repository does not have the
 # necessary branch, there was no branch specified and the default is empty.
+# Returns 1 when the path or the default branch is unsafe.
 cmdCheckoutEach() {
     local currentBranch currentRef branch path project
 
     currentBranch=
     branch="$1"
     project="$2"
-    path="$(getProjectConfig "$project" path)"
+    path="$(getProjectPath "$project")" || return 1
 
     if [[ -z "$1" ]]; then
         branch="$(getProjectConfig "$project" branch)"
+
+        if ! projectBranchIsSafe "$branch"; then
+            status "Refusing unsafe branch for $project: $branch"
+
+            return 1
+        fi
     fi
 
     if [[ -z "$branch" ]]; then
@@ -59,7 +83,7 @@ cmdCheckoutEach() {
     fi
 
     (
-        cd "$path"
+        cd "$path" || return 1
         currentRef="$(git rev-parse --short HEAD 2> /dev/null)"
 
         if [[ -z "$currentRef" ]]; then
@@ -69,7 +93,7 @@ cmdCheckoutEach() {
         fi
 
         currentBranch="$(git symbolic-ref HEAD 2> /dev/null)"
-            
+
         if [[ -n "$currentBranch" ]]; then
             currentRef=${currentBranch#refs/heads/}
         fi

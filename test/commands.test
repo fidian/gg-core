@@ -1,0 +1,319 @@
+#!/usr/bin/env bash
+# Tests share variables through the helpers ($T, $output, $result) and
+# define functions that gg-core calls by name.
+# shellcheck disable=SC2034,SC2154,SC2329
+# Tests for the commands, run through the gg loader with throwaway
+# repositories.
+
+test_syncClonesProjects() {
+    makeRemote alpha
+    makeRemote beta
+    setManifest "$(manifestEntry alpha)
+$(manifestEntry beta nested/beta)"
+    initGroup
+    run gg sync
+    assertEquals 0 "$result" "$output"
+    assertContains "$output" "*** Cloning alpha into alpha"
+    assertContains "$output" "*** Cloning beta into nested/beta"
+    assertEquals "alpha" "$(cat alpha/file)"
+    assertEquals "beta" "$(cat nested/beta/file)"
+}
+
+test_syncClonesBranch() {
+    makeRemote alpha develop
+    setManifest "$(manifestEntry alpha)
+branch=develop"
+    initGroup
+    run gg sync
+    assertEquals 0 "$result" "$output"
+    assertContains "$output" "(branch develop)"
+    assertEquals "develop" "$(cd alpha && git symbolic-ref --short HEAD)"
+}
+
+test_syncFastForwardsAndRebasesAndPushes() {
+    makeRemote alpha
+    setManifest "$(manifestEntry alpha)"
+    initGroup
+    gg sync > /dev/null 2>&1
+    pushToRemote alpha remote-file "from remote"
+    run gg sync
+    assertEquals 0 "$result" "$output"
+    assertEquals "from remote" "$(cat alpha/remote-file)"
+
+    # Local commit plus a remote commit: rebase and push.
+    (cd alpha && echo local > local-file && git add local-file && git commit -q -m local)
+    pushToRemote alpha remote-file "changed again"
+    run gg sync
+    assertEquals 0 "$result" "$output"
+    assertEquals "changed again" "$(cat alpha/remote-file)"
+    assertEquals "local" "$(git --git-dir="$T/remotes/alpha.git" show master:local-file)"
+}
+
+test_syncReportsMergeConflicts() {
+    makeRemote alpha
+    setManifest "$(manifestEntry alpha)"
+    initGroup
+    gg sync > /dev/null 2>&1
+    (cd alpha && echo mine > file && git commit -q -am mine)
+    pushToRemote alpha file "theirs"
+    run gg sync
+    assertEquals 1 "$result" "$output"
+    assertContains "$output" "Resolve merge conflicts, commit, then sync again."
+}
+
+test_syncDetachedHead() {
+    makeRemote alpha
+    setManifest "$(manifestEntry alpha)"
+    initGroup
+    gg sync > /dev/null 2>&1
+    (cd alpha && git checkout -q --detach)
+    run gg sync
+    assertEquals 1 "$result" "$output"
+    assertContains "$output" "Not on a branch"
+}
+
+# gg-core issue #1: a project added to the manifest was only cloned by the
+# second sync.
+test_syncUsesUpdatedManifestRightAway() {
+    makeRemote alpha
+    makeRemote beta
+    setManifest "$(manifestEntry alpha)"
+    initGroup
+    gg sync > /dev/null 2>&1
+    setManifest "$(manifestEntry alpha)
+$(manifestEntry beta)"
+    run gg sync
+    assertEquals 0 "$result" "$output"
+    assertContains "$output" "*** Cloning beta into beta"
+    assertExists beta/file
+}
+
+# gg-core issue #1: changes to gg-core were only used by the next command.
+test_syncUsesUpdatedCoreRightAway() {
+    makeRemote alpha
+    setManifest "$(manifestEntry alpha)"
+    initGroup
+    # The $1 in the sed expression is literal.
+    # shellcheck disable=SC2016
+    (
+        cd "$T/core" &&
+            sed 's/status "Synchronizing \$1"/status "NEW CORE syncing $1"/' commands/sync > sync.new &&
+            mv sync.new commands/sync &&
+            git commit -q -am "new core"
+    )
+    run gg sync
+    assertEquals 0 "$result" "$output"
+    assertContains "$output" "*** Synchronizing .gg/gg-core"
+    assertContains "$output" "*** Cloning alpha into alpha"
+    run gg sync
+    assertContains "$output" "*** NEW CORE syncing alpha"
+}
+
+# Bug: failures were hidden and gg exited with 0.
+test_syncExitStatusCountsFailures() {
+    makeRemote alpha
+    setManifest "$(manifestEntry alpha)
+[missing]
+remote=$T/remotes/does-not-exist.git
+path=missing"
+    initGroup
+    run gg sync
+    assertEquals 1 "$result" "$output"
+    assertExists alpha/file
+}
+
+test_pullClonesAndPulls() {
+    makeRemote alpha
+    setManifest "$(manifestEntry alpha)"
+    initGroup
+    run gg pull
+    assertEquals 0 "$result" "$output"
+    assertContains "$output" "*** Cloning alpha into alpha"
+    pushToRemote alpha new-file "new"
+    run gg pull
+    assertEquals 0 "$result" "$output"
+    assertContains "$output" "*** Pulling alpha"
+    assertEquals "new" "$(cat alpha/new-file)"
+}
+
+test_pullUsesUpdatedManifestRightAway() {
+    makeRemote alpha
+    makeRemote beta
+    setManifest "$(manifestEntry alpha)"
+    initGroup
+    gg pull > /dev/null 2>&1
+    setManifest "$(manifestEntry alpha)
+$(manifestEntry beta)"
+    run gg pull
+    assertEquals 0 "$result" "$output"
+    assertExists beta/file
+}
+
+test_statusCleanDirtyAndBranch() {
+    makeRemote alpha develop
+    makeRemote beta
+    setManifest "$(manifestEntry alpha)
+branch=develop
+
+$(manifestEntry beta)
+[gamma]
+remote=$T/remotes/none.git
+path=gamma
+
+[delta]
+remote=x"
+    initGroup
+    gg sync > /dev/null 2>&1
+    (cd alpha && git checkout -q master)
+    echo dirty > beta/file
+    run gg status
+    assertEquals 0 "$result" "$output"
+    assertContains "$output" "*** .gg/gg-core: clean"
+    assertContains "$output" "*** alpha: clean"
+    assertContains "$output" "On branch 'master' instead of 'develop'"
+    assertContains "$output" "*** beta: dirty"
+    assertContains "$output" "modified:   file"
+    assertContains "$output" "*** gamma: Not checked out."
+    assertContains "$output" "*** delta: No path set."
+}
+
+test_checkoutBranchAndDefault() {
+    makeRemote alpha develop
+    makeRemote beta develop
+    setManifest "$(manifestEntry alpha)
+$(manifestEntry beta)
+branch=develop"
+    initGroup
+    gg sync > /dev/null 2>&1
+    (cd beta && git checkout -q master)
+    run gg checkout
+    assertEquals 0 "$result" "$output"
+    assertContains "$output" "*** No default branch for alpha"
+    assertContains "$output" "*** Switching from 'master' to 'develop'"
+    assertEquals "develop" "$(cd beta && git symbolic-ref --short HEAD)"
+    run gg checkout develop
+    assertEquals 0 "$result" "$output"
+    assertEquals "develop" "$(cd alpha && git symbolic-ref --short HEAD)"
+    assertContains "$output" "*** Already on branch 'develop'"
+}
+
+# gg-core issue #9: checkout switched the manifest and gg-core too.
+test_checkoutLeavesManifestAndCoreAlone() {
+    makeRemote alpha develop
+    setManifest "$(manifestEntry alpha)"
+    (cd "$T/manifest-work" && git checkout -q -b develop && git push -q origin develop 2> /dev/null)
+    initGroup
+    gg sync > /dev/null 2>&1
+    run gg checkout develop
+    assertEquals 0 "$result" "$output"
+    assertEquals "develop" "$(cd alpha && git symbolic-ref --short HEAD)"
+    assertEquals "master" "$(cd .gg/manifest && git symbolic-ref --short HEAD)"
+    assertNotContains "$output" ".gg/"
+}
+
+test_checkoutRefusesOptions() {
+    makeRemote alpha
+    setManifest "$(manifestEntry alpha)"
+    initGroup
+    gg sync > /dev/null 2>&1
+    run gg checkout -b
+    assertEquals 1 "$result" "$output"
+    assertContains "$output" "Refusing branch name"
+}
+
+test_runRunsInEachProject() {
+    makeRemote alpha
+    makeRemote beta
+    setManifest "$(manifestEntry alpha)
+$(manifestEntry beta)"
+    initGroup
+    gg sync > /dev/null 2>&1
+    run gg run sh -c 'echo "in $(basename "$PWD"): $0"' "a b; c"
+    assertEquals 0 "$result" "$output"
+    assertContains "$output" "*** Running in alpha"
+    assertContains "$output" "in alpha: a b; c"
+    assertContains "$output" "in beta: a b; c"
+    assertContains "$output" "in gg-core: a b; c"
+}
+
+# Bug: "gg run" with no command ran an empty command everywhere.
+test_runNeedsCommand() {
+    setManifest ""
+    initGroup
+    run gg run
+    assertEquals 1 "$result" "$output"
+    assertContains "$output" "Need the command to run"
+    assertNotContains "$output" "command not found"
+}
+
+# Bug: a failing command still made gg exit with 0.
+test_runReportsFailures() {
+    makeRemote alpha
+    setManifest "$(manifestEntry alpha)"
+    initGroup
+    gg sync > /dev/null 2>&1
+    run gg run sh -c '[ "$(basename "$PWD")" != alpha ]'
+    assertEquals 1 "$result" "$output"
+}
+
+test_filterTags() {
+    makeRemote alpha
+    makeRemote beta
+    setManifest "$(manifestEntry alpha)
+tags=red,blue
+
+$(manifestEntry beta)
+tags=green"
+    initGroup
+    GG_FILTER_TAGS=green run gg sync
+    assertEquals 0 "$result" "$output"
+    assertMissing alpha
+    assertExists beta/file
+    printf 'filter.tags=blue\n' > .gg/config
+    run gg sync
+    assertExists alpha/file
+}
+
+test_parallelJobsFromConfig() {
+    makeRemote alpha
+    setManifest "$(manifestEntry alpha)"
+    initGroup
+    printf 'parallel.jobs=1\n' > "$HOME/.ggconfig"
+    run gg sync
+    assertEquals 0 "$result" "$output"
+    printf 'parallel.jobs=nope\n' > "$HOME/.ggconfig"
+    run gg sync
+    assertEquals 0 "$result" "$output"
+    assertContains "$output" "Ignoring invalid number of parallel jobs: nope"
+}
+
+test_helpInGroupListsCoreCommands() {
+    setManifest ""
+    initGroup
+    run gg help
+    assertEquals 0 "$result" "$output"
+    assertContains "$output" "Git Groups"
+    assertContains "$output" "sync "
+    assertContains "$output" "run COMMAND [ARGS]"
+}
+
+test_unknownCommand() {
+    setManifest ""
+    initGroup
+    run gg frobnicate
+    assertEquals 1 "$result" "$output"
+    assertContains "$output" 'Sorry, "frobnicate" is not a known command.'
+}
+
+test_worksFromSubdirectory() {
+    makeRemote alpha
+    setManifest "$(manifestEntry alpha)"
+    initGroup
+    gg sync > /dev/null 2>&1
+    mkdir -p alpha/deep/er
+    touch alpha/deep/er/new-file
+    cd alpha/deep/er || fail "cd"
+    run gg status
+    assertEquals 0 "$result" "$output"
+    assertContains "$output" "*** alpha: dirty"
+}
