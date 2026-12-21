@@ -29,11 +29,11 @@ Create the Initial Manifest
 Create a file called `manifest.ini` in the root of the repository. It will describe your projects. This example will pull down the `gg` repository and `gg-core`. The first one is the `gg` tool and the second is where all of the extra library functions get added.
 
     [gg]
-    remote=http://github.com/fidian/gg.git
+    remote=https://github.com/fidian/gg.git
     path=gg
 
     [gg-core]
-    remote=http://github.com/fidian/gg-core.git
+    remote=https://github.com/fidian/gg-core.git
     path=gg-core
 
 The details of the manifest file are [explained elsewhere](manifest.md).
@@ -81,15 +81,15 @@ Cloning Your Git Group
 
 Finally, it's time to see how this `gg` tool works. We initialize the folder using the remote's URL and a local directory name.
 
-    $ gg init http://my-git-server/gg/gg-demo-manifest gg-demo
+    $ gg init https://github.com/fidian/gg-demo-manifest.git gg-demo
     *** Creating meta dir: .gg
-    *** Cloning gg-core: git@github.com:fidian/gg-demo-manifest.git
+    *** Cloning gg-core: https://github.com/fidian/gg-core.git
     Cloning into '.gg/gg-core'...
     remote: Enumerating objects: 148, done.
     remote: Total 148 (delta 0), reused 0 (delta 0), pack-reused 148
     Receiving objects: 100% (148/148), 28.39 KiB | 476.00 KiB/s, done.
     Resolving deltas: 100% (72/72), done.
-    *** Cloning manifest: git@github.com:fidian/gg-demo-manifest.git
+    *** Cloning manifest: https://github.com/fidian/gg-demo-manifest.git
     Cloning into '.gg/manifest'...
     remote: Enumerating objects: 3, done.
     remote: Counting objects: 100% (3/3), done.
@@ -112,13 +112,9 @@ This is not yet done. We need to still pull down our repositories.
     Already up to date.
     *** Cloning gg into gg
     Cloning into 'gg'...
-    warning: redirecting to https://github.com/fidian/gg.git/
-    warning: redirecting to https://github.com/fidian/gg.git/
     Already up to date.
     *** Cloning gg-core into gg-core
     Cloning into 'gg-core'...
-    warning: redirecting to https://github.com/fidian/gg-core.git/
-    warning: redirecting to https://github.com/fidian/gg-core.git/
     Already up to date.
     $
 

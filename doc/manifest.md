@@ -32,7 +32,9 @@ INI Format and Keys
 
 The format is an INI file so that additional properties can be associated with each project. Section names are just identifiers and are used for display purposes only. There is a `default` section that can provide default values if the project does not list a setting, though it is of no use right now.
 
-Comments are supported with either or `#` or `;` as the first character on the line.
+Comments are supported with either `#` or `;` as the first character on the line.  Spaces around section names, keys and values are removed.  When a key is listed twice in a section, the last value is used.
+
+A manifest is data, never code.  Section names and values are not run by a shell, so anyone may safely write one.  To keep a manifest from changing files outside the group, `gg` refuses (and reports) projects whose settings break the rules below.
 
 
 ### `remote`
@@ -42,19 +44,27 @@ This lists the remote URL to use for the initial git clone.
 Examples:
 
     [Sample Project]
-    remote=http://github.com/example/project.git
+    remote=https://github.com/example/project.git
     path=project/
+
+The remote must not start with `-`, because git would read it as an option.  Git's `ext::` remote helper, which runs commands, is always turned off when `gg` clones a repository.
 
 
 ### `path`
 
-The path is the destination directory where the repository should be checked out.
+The path is the destination directory where the repository should be checked out.  It is relative to the group folder and must stay inside it.  These paths are refused:
+
+* Absolute paths, such as `/srv/project` or `C:/project`.
+* Paths with a `..` part, such as `../project` or `a/../../b`.
+* Paths with a `.git` part, such as `project/.git/hooks`.
+* Paths inside `.gg/`, which belongs to `gg`.
+* Paths that start with `-` or contain a backslash.
 
 Examples:
 
     [Apache Configs]
     ; Installs this repository to config/apache/
-    remote=http://github.com/example/apache-config.git
+    remote=https://github.com/example/apache-config.git
     path=config/apache/
 
 
@@ -63,6 +73,8 @@ Examples:
 This setting is optional. When specified, this affects the branch that is initially cloned. Also, when the current branch of the repository doesn't match the branch listed in the manifest, `gg status` will report it.
 
 When not specified, the default branch is cloned from the repository. Also, `gg status` will never report that a repository is off the normal branch.
+
+`gg checkout` with no branch switches each repository to this branch.  A branch that starts with `-` is refused.
 
 
 ### `tags`

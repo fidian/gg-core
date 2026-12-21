@@ -51,9 +51,14 @@ Examples:
 * Environment: `GG_PARALLEL_JOBS`
 * Config file: `parallel.jobs`
 * Default: 1 per processor.
-* Restrictions: Minimum of 1.
+* Restrictions: A whole number, minimum of 1.  `auto` means one per processor.  Anything else is reported and 1 is used.
 
 This controls how many `git` operations can execute simultaneously for commands like `sync` or `status`. If you have a lot of repositories, you might want to increase this number.
+
+Example `~/.ggconfig` or `.gg/config` (settings are listed before any `[section]`):
+
+    parallel.jobs=10
+    filter.tags=frontend,docs
 
 Examples:
 
@@ -62,3 +67,12 @@ Examples:
 
     # Sync several projects at once
     GG_PARALLEL_JOBS=10 gg sync
+
+
+`GG_CORE_REPO`
+--------------
+
+* Environment: `GG_CORE_REPO`
+* Default: `https://github.com/fidian/gg-core.git`
+
+Used by `gg init` to clone gg-core.  Point it at your own fork or a local copy.  Groups that are already initialized keep using the remote of their `.gg/gg-core` repository.
