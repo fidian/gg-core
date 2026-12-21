@@ -288,7 +288,13 @@ test_parallelJobsFromConfig() {
 
 # Control-C stops every running job and then gg.
 test_controlCStopsJobs() {
-    local count i pid status
+    local count i pid running status
+
+    if [[ "$(trap 'true' SIGINT; trap -p SIGINT)" != *true* ]]; then
+        echo "SKIP: SIGINT was ignored when this shell started, so it cannot be trapped"
+
+        return 0
+    fi
 
     makeRemote alpha
     makeRemote beta
@@ -320,18 +326,32 @@ $(manifestEntry beta)"
     wait "$pid" || status=$?
     assertEquals 130 "$status" "gg should stop because of SIGINT"
 
-    # Before Bash 4.3, background jobs can not stop ignoring SIGINT, so a
-    # program that does not set up its own SIGINT handling (git does) keeps
-    # running there.
-    while read -r i; do
-        if kill -0 "$i" 2> /dev/null; then
-            kill "$i"
+    # The jobs get SIGINT at the same time as gg, so give them a moment to
+    # end. Ended processes may wait to be reaped (state Z).
+    for i in $(seq 1 50); do
+        running=""
 
-            if [[ "${BASH_VERSINFO[0]}" -gt 4 ]] || [[ "${BASH_VERSINFO[0]}" -eq 4 && "${BASH_VERSINFO[1]}" -ge 3 ]]; then
-                fail "job $i is still running"
+        while read -r pid; do
+            if kill -0 "$pid" 2> /dev/null && ! grep -q '^State:[[:space:]]*Z' "/proc/$pid/status" 2> /dev/null; then
+                running="$running $pid"
             fi
+        done < "$T/pids"
+
+        [[ -n "$running" ]] || break
+        sleep 0.1
+    done
+
+    if [[ -n "$running" ]]; then
+        # shellcheck disable=SC2086
+        kill $running 2> /dev/null
+
+        # Before Bash 4.3, background jobs can not stop ignoring SIGINT, so
+        # a program that does not set up its own SIGINT handling (git does)
+        # keeps running there.
+        if [[ "${BASH_VERSINFO[0]}" -gt 4 ]] || [[ "${BASH_VERSINFO[0]}" -eq 4 && "${BASH_VERSINFO[1]}" -ge 3 ]]; then
+            fail "jobs still running:$running"
         fi
-    done < "$T/pids"
+    fi
 }
 
 test_helpInGroupListsCoreCommands() {
