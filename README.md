@@ -41,7 +41,7 @@ Set `GG_LOADER` to use a `gg` loader somewhere else.  GitHub Actions runs the te
 License
 -------
 
-This project is licensed under an MIT license with non-advertising and acknowledgment clauses.  See [LICENSE.md](LICENSE.md).
+This project is licensed under the [MIT License](LICENSE.md).
 
 
 [gg]: https://github.com/fidian/gg
