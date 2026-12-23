@@ -83,12 +83,12 @@ test_manifestParseRootKeysAreNotAProject() {
     assertEquals 1 "${#gg_manifest[@]}"
 }
 
-# A section is a project once it has a setting. A section with no settings
-# at all (only a "[name]" line) is not listed.
-test_manifestParseSkipsSectionsWithoutSettings() {
+# A section with no settings at all (only a "[name]" line) is a project too,
+# so it is reported as having no path instead of being ignored.
+test_manifestParseListsSectionsWithoutSettings() {
     loadCoreLibraries
     manifestParse $'[empty]\n# only a comment\n[a]\npath=a\n[blank]\npath=\n[last]'
-    assertEquals "a blank" "${gg_manifest[*]}"
+    assertEquals "empty a blank last" "${gg_manifest[*]}"
 }
 
 test_manifestParseDoesNotRunCodeInNamesOrValues() {

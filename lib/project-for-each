@@ -39,7 +39,7 @@ projectForEach() {
     done
 
     codes=()
-    projectForEachFinish codes
+    parallel::finish codes || :
     failures=0
 
     # An index, not "${codes[@]}": that fails for an empty array with
@@ -59,20 +59,6 @@ projectForEach() {
     fi
 
     return "$failures"
-}
-
-
-# Waits for the jobs started by projectForEach and collects their status
-# codes, with IFS reset to its default. The gg loader sets IFS to newline and
-# tab, and Bash 3.2 then joins the codes into one value in parallel::finish.
-#
-# $1 - Destination variable for the status codes.
-#
-# Returns nothing.
-projectForEachFinish() {
-    local IFS=$' \t\n'
-
-    parallel::finish "$1" || :
 }
 
 

@@ -32,7 +32,7 @@ INI Format and Keys
 
 The format is an INI file so that additional properties can be associated with each project. Section names are just identifiers and are used for display purposes only. There is a `default` section that can provide default values if the project does not list a setting, though it is of no use right now.
 
-Comments are supported with either `#` or `;` as the first character on the line.  Spaces around section names, keys and values are removed.  When a key is listed twice in a section, the last value is used (except `tags`, below).  Section names and keys are case sensitive: `[App]` and `[app]` are two projects, and `Path=` is not `path=`.  Values are used as written: backslashes and a trailing `=` are kept.  When a section is listed twice, its settings are merged into one project.  A section with no settings at all is not a project.
+Comments are supported with either `#` or `;` as the first character on the line.  Spaces around section names, keys and values are removed.  When a key is listed twice in a section, the last value is used (except `tags`, below).  Section names and keys are case sensitive: `[App]` and `[app]` are two projects, and `Path=` is not `path=`.  Values are used as written: backslashes and a trailing `=` are kept.  When a section is listed twice, its settings are merged into one project.  A section with no settings at all, only `[name]`, is a project without a path; `gg` reports "No path set" for it.
 
 The file is read with the [ini] library (with `--keep-case`).
 

@@ -160,7 +160,9 @@ remote=$T/remotes/none.git
 path=gamma
 
 [delta]
-remote=x"
+remote=x
+
+[epsilon]"
     initGroup
     gg sync > /dev/null 2>&1
     (cd alpha && git checkout -q master)
@@ -174,6 +176,7 @@ remote=x"
     assertContains "$output" "modified:   file"
     assertContains "$output" "*** gamma: Not checked out."
     assertContains "$output" "*** delta: No path set."
+    assertContains "$output" "*** epsilon: No path set."
 }
 
 test_checkoutBranchAndDefault() {

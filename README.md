@@ -49,7 +49,7 @@ To update the libraries to the latest versions allowed by `bpm.ini`, or after ch
     git add bpm.ini lib/bpm-libraries
     git commit
 
-`bpm run build` runs the same `bpm bundle` with the libraries that are already installed in `bpm-modules/` (`bpm install` installs them).  Never edit `lib/bpm-libraries` by hand.  CI installs the libraries with `bpm install` and runs `bpm bundle --check`, so it fails when `lib/bpm-libraries` is not what `bpm bundle` makes, including when a newer version in the range of `bpm.ini` has been released.  Groups get the libraries with gg-core when they run `gg sync` or `gg pull`, so keep `master` working at every push.
+`bpm run build` runs the same `bpm bundle` with the libraries that are already installed in `bpm-modules/` (`bpm install` installs them).  Never edit `lib/bpm-libraries` by hand.  CI runs `bpm bundle --check`, which downloads the versions listed in the header of `lib/bpm-libraries`, verifies their SHA-256 and fails when `lib/bpm-libraries` is not what `bpm bundle` makes from them.  Newer releases don't make it fail; `bpm bundle --outdated -o lib/bpm-libraries src/bpm-libraries` lists them.  Groups get the libraries with gg-core when they run `gg sync` or `gg pull`, so keep `master` working at every push.
 
 
 License

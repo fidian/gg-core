@@ -34,12 +34,11 @@ jobs:
           curl -fsSL -o "$RUNNER_TEMP/bin/bpm" https://raw.githubusercontent.com/bpm-rocks/bpm/master/bpm
           chmod 755 "$RUNNER_TEMP/bin/bpm"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-      - name: Install the libraries
+      # Downloads the versions in the file's header, so no "bpm install".
+      - name: Check lib/bpm-libraries
         run: |
           bpm version
-          bpm install
-      - name: Check lib/bpm-libraries
-        run: bpm bundle --check -o lib/bpm-libraries src/bpm-libraries
+          bpm bundle --check -o lib/bpm-libraries src/bpm-libraries
 
   test:
     runs-on: ubuntu-latest
