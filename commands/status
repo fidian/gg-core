@@ -82,7 +82,7 @@ cmdStatusShow() {
     if [[ -e .git/gg-incomplete ]]; then
         # programName comes from the gg loader.
         # shellcheck disable=SC2154
-        echo "The clone is not complete.  \"$programName sync\" writes the missing files."
+        echo "The clone is not complete.  Run \"$programName sync\" to complete it or to see what is wrong."
     fi
 
     desiredBranch="$(getProjectConfig "$1" branch)"

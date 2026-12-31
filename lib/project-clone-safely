@@ -157,6 +157,7 @@ projectCloneComplete() {
             break
         fi
 
+        [[ "$seconds" -gt 0 ]] || status "Waiting for another gg that writes the files: ${1#./}"
         sleep 1
         seconds=$((seconds + 1))
     done
@@ -173,11 +174,13 @@ projectCloneComplete() {
 #
 # Returns 1 and shows a message when it is a link or belongs to someone else.
 projectCloneIsOwn() {
-    if [[ -d "$1/.git" && ! -L "$1/.git" && -O "$1/.git" ]]; then
+    if [[ -L "$1/.git" || ! -d "$1/.git" ]]; then
+        status "Leaving an incomplete clone because its .git is not a real folder: ${1#./}"
+    elif [[ ! -O "$1/.git" ]]; then
+        status "Leaving an incomplete clone because its .git belongs to another user: ${1#./}"
+    else
         return 0
     fi
-
-    status "Leaving an incomplete clone because its .git belongs to another user: ${1#./}"
 
     return 1
 }
@@ -193,33 +196,29 @@ projectCloneWrite() {
     projectCloneIsOwn "$1" || return 1
 
     (
-        local changed errors line missing path
+        local changed compared errors line missing path
 
         path=${1#./}
         cd "$1" || return 1
 
-        # With another index file, a kill does not leave a lock in the project.
-        # "--index" saves the times of the files, so git knows that they are
-        # unchanged.
-        if [[ ! -e .git/index ]] || errors=$(
-            rm -f .git/gg-index.lock &&
-                cp .git/index .git/gg-index &&
-                GIT_INDEX_FILE=.git/gg-index git --git-dir=.git --work-tree=. checkout-index --all --index 2>&1 &&
-                mv -f .git/gg-index .git/index
-        ); then
-            rm -f .git/gg-incomplete
+        # Another gg, or a git of a gg that was killed, may be writing here
+        # too, and the user may already add or commit files. So this only reads
+        # the index, without a lock. git never replaces files here, and only
+        # one process can make a new file.
+        if errors=$(git --git-dir=.git --work-tree=. checkout-index --all 2>&1); then
+            projectCloneFinish
 
             return
         fi
 
         # Files that were there already are only a problem when they are
-        # different. On a full disk, git may not even be able to compare.
-        rm -f .git/gg-index
-        missing=$(git --git-dir=.git --work-tree=. diff --name-only --diff-filter=D 2> /dev/null) || missing=unknown
-        changed=$(git --git-dir=.git --work-tree=. diff --name-only --diff-filter=MT 2> /dev/null) || changed=
+        # different. On a full disk, git may list them and then fail.
+        compared=true
+        missing=$(git --git-dir=.git --work-tree=. diff --name-only --diff-filter=D 2> /dev/null) || compared=false
+        changed=$(git --git-dir=.git --work-tree=. diff --name-only --diff-filter=MT 2> /dev/null) || compared=false
 
-        if [[ -z "$missing$changed" ]]; then
-            rm -f .git/gg-incomplete
+        if [[ -z "$missing$changed" ]] && $compared; then
+            projectCloneFinish
 
             return
         fi
@@ -231,22 +230,55 @@ projectCloneWrite() {
         done <<< "$errors"
 
         if [[ -n "$missing" ]]; then
-            echo "Some files could not be written.  Sync again to write them."
+            echo "These files are missing:"
+            projectCloneList "$missing"
         fi
 
         if [[ -n "$changed" ]]; then
             echo "These files are not as in the project.  Only a part was written, or someone else added them:"
+            projectCloneList "$changed"
+        fi
 
-            while IFS= read -r line; do
-                safeText "  $line"
-            done <<< "$changed"
-
-            echo "To keep them, commit them.  To replace them, even if they are your own:"
+        # While files are missing, a commit could delete them in the project,
+        # and the command could delete a folder that is in their place.
+        if [[ -n "$missing" ]]; then
+            echo "If something else is in the place of a missing file, such as a folder, move it away.  Then sync again."
+        elif ! $compared; then
+            echo "git could not compare all files, such as on a full disk.  When that is solved, sync again."
+        else
+            echo "To keep them, commit only these files.  To replace them, even if they are your own:"
             echo "  $(projectCommand checkout -- .)"
         fi
 
         return 1
     )
+}
+
+
+# Removes the mark in the current folder, because all files are there.
+projectCloneFinish() {
+    rm -f .git/gg-incomplete
+
+    # Saves the times of the files, so git knows that they are unchanged. Not
+    # needed, so it does not matter when this fails.
+    git --git-dir=.git --work-tree=. update-index -q --refresh > /dev/null 2>&1 || :
+}
+
+
+# Shows the first names of a list. After a full disk it can be very long.
+#
+# $1 - The names, one on each line.
+projectCloneList() {
+    local count line
+
+    count=0
+
+    while IFS= read -r line; do
+        count=$((count + 1))
+        [[ "$count" -gt 20 ]] || safeText "  $line"
+    done <<< "$1"
+
+    [[ "$count" -le 20 ]] || echo "  and $((count - 20)) more"
 }
 
 
@@ -329,6 +361,12 @@ projectCloneCleanUp() {
         if "$finished" && [[ "${temp##*/}" == ".gg-clone.${record##*/}" ]] && projectPathIsSafe "" "$temp"; then
             status "Removing an unfinished clone: ${temp#./}"
             rm -rf "$temp" && rm -f "$record"
+            continue
+        fi
+
+        # The output of projectCloneComplete is only shown after it waited.
+        if [[ -e "${temp%/*}/.git/gg-incomplete" ]]; then
+            status "Another gg writes files, so this one may wait for up to 30 seconds: $(projectPathClean "${temp%/*}")"
             continue
         fi
 

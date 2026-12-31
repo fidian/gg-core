@@ -45,9 +45,10 @@ cmdCheckout() {
 # Returns true for success. Returns true when the following soft errors
 # happen: the project has no path, the project isn't checked out, it only names
 # a folder (see projectIsOnlyFolder), the repository has no commits, or there
-# was no branch specified and the default is empty. Returns 1 when the path or the default branch is unsafe, the
-# folder is not a git repository or something such as a merge is in progress.
-# Returns git's return code when the repository does not have the branch.
+# was no branch specified and the default is empty. Returns 1 when the path or
+# the default branch is unsafe, the folder is not a git repository, its clone
+# is not complete or something such as a merge is in progress. Returns git's
+# return code when the repository does not have the branch.
 cmdCheckoutEach() {
     local currentBranch currentRef branch operation path project
 
@@ -112,7 +113,13 @@ cmdCheckoutEach() {
             # git would switch in the middle of some of these.
             operation=$(projectOperation) || return 1
 
-            if [[ -n "$operation" ]]; then
+            if [[ "$operation" == clone ]]; then
+                # programName comes from the gg loader.
+                # shellcheck disable=SC2154
+                status "Not switching $project because its clone is not complete. Run \"$programName sync\" first."
+
+                return 1
+            elif [[ -n "$operation" ]]; then
                 status "Not switching $project because a $operation is in progress. Finish or abort it first."
 
                 return 1

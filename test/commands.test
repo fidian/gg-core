@@ -967,7 +967,7 @@ $(manifestEntry beta)"
     assertContains "$output" "*** The clone is not complete: beta"
     assertContains "$output"$'\n' "  file"$'\n'
     assertContains "$output" "someone else added them"
-    assertNotContains "$output" "could not be written"
+    assertNotContains "$output" "missing"
     assertEquals precious "$(cat beta/file)"
     # The same when cloning fails.
     rm -rf beta "$T/bin/mv" "$T/remotes/beta.git"
@@ -1068,7 +1068,7 @@ checkInterruptedClone() {
         assertContains "$output" "The clone is not complete."
         run gg checkout other
         assertEquals 1 "$result" "$output"
-        assertContains "$output" "*** Not switching alpha because a clone is in progress."
+        assertContains "$output" "*** Not switching alpha because its clone is not complete. Run \"gg sync\" first."
     fi
 
     run gg sync
@@ -1099,12 +1099,50 @@ test_syncWaitsForFilesOfOtherGg() {
 
     assertExists "$T/waited"
     assertMissing alpha/two
+    # Told before it waits.
+    assertContains "$(cat "$T/second.log")" "*** Another gg writes files, so this one may wait for up to 30 seconds: alpha"
     kill -9 -- "-$pid"
     wait "$pid" 2> /dev/null || true
     result=0
     wait "$second" || result=$?
     assertEquals 0 "$result" "$(cat "$T/second.log")"
     assertEquals two "$(cat alpha/two)"
+}
+
+# Makes a group where a gg on another computer writes the files of alpha.
+makeCloneOfOtherComputer() {
+    makeRemote alpha
+    setManifest "$(manifestEntry alpha)"
+    initGroup
+    gg sync > /dev/null 2>&1
+    rm alpha/file
+    # That number is not running here.
+    printf '%s\n' "other computer" 999999999 > alpha/.git/gg-incomplete
+}
+
+# gg can not know whether a gg on another computer is running. So it waits, but
+# not forever, and then other gg wait for this one.
+test_syncWaitsForOtherComputer() {
+    makeCloneOfOtherComputer
+    shim sleep "echo x >> $T/waited; exit"
+    shim git "case \"\$*\" in *checkout-index*) cp .git/gg-incomplete $T/mark;; esac"
+    PATH="$T/bin:$PATH" run gg sync
+    assertEquals 0 "$result" "$output"
+    assertContains "$output" "*** Waiting for another gg that writes the files: alpha"
+    # In Bash 3.2, gg also sleeps while it waits for its jobs.
+    [[ "$(grep -c x "$T/waited")" -ge 30 ]] || fail "did not wait long enough"
+    assertEquals alpha "$(cat alpha/file)"
+    assertEquals "$(uname -n) $(readlink /proc/self/ns/pid 2> /dev/null)" "$(head -n 1 "$T/mark")"
+    assertNotContains "$(cat "$T/mark")" 999999999
+}
+
+test_syncGoesOnWhenOtherComputerIsFinished() {
+    makeCloneOfOtherComputer
+    shim sleep "echo alpha > alpha/file; rm -f alpha/.git/gg-incomplete; exit"
+    PATH="$T/bin:$PATH" run gg sync
+    assertEquals 0 "$result" "$output"
+    assertNotContains "$output" "Completing the clone"
+    assertContains "$output" "*** Synchronizing alpha"
 }
 
 # Another gg was faster, but it was killed before it wrote the files.
@@ -1175,7 +1213,17 @@ test_syncReportsFilesThatCannotBeWritten() {
         assertEquals 1 "$result" "$output"
         assertContains "$output" "*** The clone is not complete: alpha"
         assertContains "$output" "error: unable to write file file"
-        assertContains "$output" "Some files could not be written.  Sync again to write them."
+
+        if [[ "$FAIL" == none ]]; then
+            assertContains "$output" "These files are missing:"
+            assertContains "$output" "Then sync again."
+        else
+            assertContains "$output" "git could not compare all files"
+        fi
+
+        # That could delete the missing files in the project.
+        assertNotContains "$output" "commit"
+        assertNotContains "$output" "even if they are your own"
     done
 
     # Now it works, but gg can not know who made the first file.
@@ -1183,8 +1231,9 @@ test_syncReportsFilesThatCannotBeWritten() {
     assertEquals 1 "$result" "$output"
     assertEquals two "$(cat alpha/two)"
     assertEquals al "$(cat alpha/file)"
-    assertNotContains "$output" "could not be written"
+    assertNotContains "$output" "missing"
     assertNotContains "$output" "already exists"
+    assertContains "$output" "commit only these files."
     assertContains "$output" "even if they are your own:"
     # The command works as it is shown.
     eval "$(printf '%s\n' "$output" | grep '^  git -C')"
@@ -1192,6 +1241,83 @@ test_syncReportsFilesThatCannotBeWritten() {
     assertEquals 0 "$result" "$output"
     assertEquals alpha "$(cat alpha/file)"
     assertNotContains "$(gg status)" "not complete"
+}
+
+# A folder in the place of a file stays, and syncing alone does not help.
+test_syncNamesFilesWithFolderInTheirPlace() {
+    makeRemote alpha
+    (cd work-alpha && echo two > two && git add . && git commit -q -m two && git push -q origin master 2> /dev/null)
+    setManifest "$(manifestEntry alpha)"
+    initGroup
+    mkdir alpha
+    shim git 'case "$*" in *checkout-index*) mkdir two; echo mine > two/notes;; esac'
+    PATH="$T/bin:$PATH" run gg sync
+    assertEquals 1 "$result" "$output"
+    run gg sync
+    assertEquals 1 "$result" "$output"
+    assertContains "$output" "These files are missing:"$'\n'"  two"$'\n'
+    assertContains "$output" "such as a folder, move it away."
+    assertNotContains "$output" "commit"
+    assertNotContains "$output" "checkout -- ."
+    assertEquals mine "$(cat alpha/two/notes)"
+    mv alpha/two "$T/notes"
+    run gg sync
+    assertEquals 0 "$result" "$output"
+    assertEquals two "$(cat alpha/two)"
+}
+
+# Bug: a gg that completed the clone removed the lock of a git that was still
+# writing, and then the index was empty for good.
+test_syncSharesFilesWithOrphanedGit() {
+    local i pid
+
+    makeRemote alpha
+    (cd work-alpha && for i in 1 2 3 4 5 6 7 8; do echo "$i" > "f$i"; done && git add . && git commit -q -m many && git push -q origin master 2> /dev/null)
+    # Writing takes a while.
+    git config --global filter.slow.smudge "sleep 0.4; cat"
+    git config --global filter.slow.clean cat
+    git config --global core.attributesFile "$T/attributes"
+    setManifest "$(manifestEntry alpha)"
+    initGroup
+    mkdir alpha
+    echo "* filter=slow" > "$T/attributes"
+    gg sync > "$T/first.log" 2>&1 &
+
+    for i in $(seq 1 100); do
+        [[ ! -e alpha/f1 ]] || break
+        sleep 0.1
+    done
+
+    # Only the gg that writes, not its git.
+    pid=$(sed -n 2p alpha/.git/gg-incomplete)
+    kill -9 "$pid"
+    # Files that the other git is just writing may look different, so this one
+    # may fail.
+    run gg sync
+    wait || true
+
+    # Time for the file that the other git was writing.
+    sleep 1
+    run gg sync
+    assertEquals 0 "$result" "$output"
+    assertEquals "" "$(cd alpha && git status --porcelain)"
+    assertEquals 12345678 "$(cat alpha/f? | tr -d '\n')"
+    assertEquals "" "$(echo alpha/.git/gg-* alpha/.git/*.lock | tr ' ' '\n' | grep -v '\*')"
+}
+
+# Bug: what the user added or committed while files were written was lost from
+# the index, so the next commit would have undone it.
+test_syncKeepsCommitsWhileWritingFiles() {
+    makeRemote alpha
+    setManifest "$(manifestEntry alpha)"
+    initGroup
+    mkdir alpha
+    shim git 'case "$*" in *checkout-index*) (unset GIT_DIR GIT_INDEX_FILE; echo mine > new; git add new; git commit -q -m mine; echo later > staged; git add staged) > /dev/null 2>&1;; esac'
+    PATH="$T/bin:$PATH" run gg sync
+    assertEquals 0 "$result" "$output"
+    assertEquals "A  staged" "$(cd alpha && git status --porcelain)"
+    assertEquals "alpha mine" "$(cat alpha/file) $(cat alpha/new)"
+    assertContains "$(git --git-dir="$T/remotes/alpha.git" log --format=%s master)" mine
 }
 
 # The settings in the .git of another user could run commands.
@@ -1206,7 +1332,7 @@ test_syncLeavesIncompleteCloneOfOtherUser() {
     printf 'x\n999999999\n' > alpha/.git/gg-incomplete
     file=.gg/gg-core/lib/project-clone-safely
     cp "$file" "$T/own"
-    sed 's| -O "$1/.git" | ! -O "$1/.git" |' "$T/own" > "$file"
+    sed 's|! -O "$1/.git"|-O "$1/.git"|' "$T/own" > "$file"
     ! cmp -s "$T/own" "$file" || fail "nothing replaced"
     run gg sync
     assertContains "$output" "*** Leaving an incomplete clone because its .git belongs to another user: alpha"
@@ -1224,7 +1350,7 @@ test_syncLeavesIncompleteCloneOfOtherUser() {
     ln -s "$T/moved" alpha/.git
     run gg sync
     assertEquals 1 "$result" "$output"
-    assertContains "$output" "belongs to another user: alpha"
+    assertContains "$output" "its .git is not a real folder: alpha"
     assertMissing alpha/file
     assertEquals "$mark" "$(cat "$T/moved/gg-incomplete")"
 }
