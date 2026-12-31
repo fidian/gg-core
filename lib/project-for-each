@@ -176,7 +176,9 @@ projectForEachJob() {
     output=$("$@" 2>&1) || result=$?
 
     if [[ -n "$output" ]]; then
-        printf '%s\n' "$output"
+        # Bash writes each line on its own, and then lines of other jobs can
+        # get in between. cat writes them together.
+        cat <<< "$output"
     fi
 
     return "$result"
