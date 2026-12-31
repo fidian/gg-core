@@ -41,7 +41,7 @@ A manifest is data, never code.  Section names and values are not run by a shell
 
 ### `remote`
 
-This lists the remote URL to use for the initial git clone.
+This lists the remote URL to use for the initial git clone.  `gg` clones to a temporary folder next to the project's folder, named `.gg-clone.` with random letters, and renames it when the clone is complete.  If `gg` is killed, the next `gg sync` or `gg pull` removes that folder and clones again.
 
 Examples:
 
@@ -49,7 +49,7 @@ Examples:
     remote=https://github.com/example/project.git
     path=project/
 
-The remote must not start with `-`, because git would read it as an option.  Git's `ext::` remote helper, which runs commands, is always turned off when `gg` clones or updates a repository or its submodules.
+The remote must not start with `-`, because git would read it as an option, or with `ext::` or `fd::`.  Git's `ext::` remote helper, which runs commands, is also turned off when `gg` updates a repository or its submodules (this needs git 2.12 or newer).
 
 
 ### `path`

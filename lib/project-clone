@@ -7,7 +7,8 @@
 # * A remote or branch starting with "-" is refused because git would read it
 #   as an option (such as "--upload-pack=COMMAND" or "--config=...").
 # * "--" separates options from the remote and path.
-# * projectGit turns off remote helpers that run commands.
+# * "ext::" remotes, which run commands, and "fd::" remotes are refused.
+#   projectGit turns them off too, but only git 2.12 and newer can do that.
 #
 # projectForEach sets projectParentPath when this project goes inside another
 # project's folder. Without the parent, cloning this one would create its
@@ -19,16 +20,18 @@
 # Returns 0 when cloned, 1 when the remote, branch or path is refused or the
 # parent is missing, otherwise git's return code.
 projectClone() {
-    local branch cmd remote
+    local branch cmd path remote
 
     branch="$(getProjectConfig "$1" branch)"
     remote="$(getProjectConfig "$1" remote)"
 
-    if [[ "$remote" == -* ]]; then
-        status "Refusing unsafe remote for $1: $remote"
+    case "$remote" in
+        -* | [eE][xX][tT]::* | [fF][dD]::*)
+            status "Refusing unsafe remote for $1: $remote"
 
-        return 1
-    fi
+            return 1
+            ;;
+    esac
 
     if ! projectBranchIsSafe "$branch"; then
         status "Refusing unsafe branch for $1: $branch"
@@ -50,7 +53,8 @@ projectClone() {
         return 1
     fi
 
-    cmd=(projectGit clone)
+    # Without the name of the temporary folder.
+    cmd=(projectGit clone --quiet)
 
     if [[ -z "$branch" ]]; then
         status "Cloning $1 into $2"
@@ -62,8 +66,144 @@ projectClone() {
 
     cmd[${#cmd[@]}]=--
     cmd[${#cmd[@]}]=$remote
-    cmd[${#cmd[@]}]=$2
-    "${cmd[@]}"
+    path=$(projectPathClean "$2")
+    projectCloneSafely "${path%/}" "${cmd[@]}"
+}
+
+
+# Clones to a temporary folder next to the destination and renames it when it
+# is complete. When gg is killed or the power fails, there is no half-made
+# project that later commands would trip over.
+#
+# A file in .gg/clones/ lists each temporary folder, so projectCloneCleanUp can
+# find and remove it later. Projects can not write there, so a project can not
+# make gg delete anything.
+#
+# $1    - Path of the destination, without a slash at the end.
+# $2-$@ - Command that clones. The temporary folder is added to it.
+#
+# Returns the command's return code, or 1 for other problems.
+projectCloneSafely() {
+    # metaDir comes from the gg loader.
+    # shellcheck disable=SC2154
+    (
+        local destination name parent pid record temp
+
+        destination=./$1
+        parent=${destination%/*}
+        shift
+        mkdir -p "$parent" "$metaDir/clones" || return 1
+        record=$(mktemp "$metaDir/clones/XXXXXXXX") || return 1
+        name=.gg-clone.${record##*/}
+        temp=$parent/$name
+
+        if [[ -e "$temp" || -L "$temp" ]]; then
+            rm -f "$record"
+
+            return 1
+        fi
+
+        # Written first, so there is never an unknown folder. The process is
+        # this subshell, which "$$" is not and which only new versions of Bash
+        # have in a variable.
+        pid=$(exec sh -c 'echo "$PPID"')
+        printf '%s\n' "$(projectCloneOwner)" "$pid" "$temp" > "$record" || return 1
+        trap 'projectCloneUndo "$temp" "$destination" "$record"' EXIT
+
+        # An existing empty folder is used, to keep its permissions. When it
+        # can not be renamed, it is probably where a disk is mounted.
+        if [[ -d "$destination" ]] && ! mv "$destination" "$temp" 2> /dev/null; then
+            "$@" "$destination"
+
+            return
+        fi
+
+        "$@" "$temp" || return
+
+        # "mv" would move it into a folder that was made in the meantime.
+        if [[ -e "$destination" || -L "$destination" ]] || ! projectPathIsSafe "" "$destination"; then
+            status "Not cloned because something else is there now: ${destination#./}"
+
+            return 1
+        fi
+
+        mv "$temp" "$destination"
+    )
+}
+
+
+# Cleans up at the end of projectCloneSafely, also after Control-C.
+#
+# $1 - Temporary folder. It only exists when cloning failed.
+# $2 - Destination.
+# $3 - File in .gg/clones/.
+projectCloneUndo() {
+    if [[ -d "$1" && ! -L "$1" ]]; then
+        # git leaves a folder that was there before, and it is empty again.
+        if [[ -e "$2" || -L "$2" ]] || ! projectIsMissing "$1" || ! mv "$1" "$2"; then
+            rm -rf "$1"
+        fi
+    fi
+
+    rm -f "$3"
+}
+
+
+# Removes temporary folders that are left from a gg that was killed. Only
+# those that are listed in .gg/clones/, and only when that gg ran on this
+# computer and is not running any more. For others this shows the path.
+#
+# Returns nothing.
+projectCloneCleanUp() {
+    local owner pid record temp
+
+    for record in "${metaDir-}/clones/"*; do
+        [[ -f "$record" ]] || continue
+        owner=
+        pid=
+        temp=
+        {
+            IFS= read -r owner
+            IFS= read -r pid
+            IFS= read -r temp
+        } < "$record" || :
+
+        # An incomplete file is from before the folder was made. It may be
+        # from a gg that is running now.
+        [[ -n "$temp" ]] || continue
+
+        if [[ ! -e "$temp" && "$owner" == "$(projectCloneOwner)" ]] && ! projectCloneIsRunning "$pid"; then
+            rm -f "$record"
+        elif [[ -e "$temp" ]]; then
+            if [[ "$owner" == "$(projectCloneOwner)" && "${temp##*/}" == ".gg-clone.${record##*/}" ]] &&
+                ! projectCloneIsRunning "$pid" && projectPathIsSafe "" "$temp"; then
+                status "Removing an unfinished clone: ${temp#./}"
+                rm -rf "$temp" && rm -f "$record"
+            else
+                status "Leaving an unfinished clone that another gg may be using: ${temp#./}"
+                echo "If no other gg is running, delete that folder."
+            fi
+        fi
+    done
+}
+
+
+# Writes a name for this computer. Containers have their own process numbers,
+# so on Linux it includes the process namespace.
+projectCloneOwner() {
+    echo "$(uname -n) $(readlink /proc/self/ns/pid 2> /dev/null)"
+}
+
+
+# Determines if a process is running. "kill -0" fails for the processes of
+# other users, so this looks for these in other ways.
+#
+# $1 - Process ID.
+projectCloneIsRunning() {
+    # Not a number: unknown, so treat it as running.
+    [[ "$1" != *[!0-9]* && -n "$1" ]] || return 0
+
+    kill -0 "$1" 2> /dev/null || [[ -e "/proc/$1" ]] || ps -p "$1" > /dev/null 2>&1
 }
 
 

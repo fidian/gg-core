@@ -84,13 +84,13 @@ Finally, it's time to see how this `gg` tool works. We initialize the folder usi
     $ gg init https://github.com/fidian/gg-demo-manifest.git gg-demo
     *** Creating meta dir: .gg
     *** Cloning gg-core: https://github.com/fidian/gg-core.git
-    Cloning into '.gg/gg-core'...
+    Cloning into '/home/gg/gg-demo/.gg.partial/gg-core'...
     remote: Enumerating objects: 148, done.
     remote: Total 148 (delta 0), reused 0 (delta 0), pack-reused 148
     Receiving objects: 100% (148/148), 28.39 KiB | 476.00 KiB/s, done.
     Resolving deltas: 100% (72/72), done.
     *** Cloning manifest: https://github.com/fidian/gg-demo-manifest.git
-    Cloning into '.gg/manifest'...
+    Cloning into '/home/gg/gg-demo/.gg.partial/manifest'...
     remote: Enumerating objects: 3, done.
     remote: Counting objects: 100% (3/3), done.
     remote: Compressing objects: 100% (2/2), done.
@@ -111,10 +111,8 @@ This is not yet done. We need to still pull down our repositories.
     *** Synchronizing .gg/manifest
     Already up to date.
     *** Cloning gg into gg
-    Cloning into 'gg'...
     Already up to date.
     *** Cloning gg-core into gg-core
-    Cloning into 'gg-core'...
     Already up to date.
     $
 

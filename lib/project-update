@@ -13,6 +13,7 @@
 projectForEachToolsFirst() {
     local failures projectForEachSet
 
+    projectCloneCleanUp
     failures=0
     projectForEachSet=tools
     projectForEach "$1" || failures=$?

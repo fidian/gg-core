@@ -180,7 +180,29 @@ path=evil"
     initGroup
     run gg sync
     assertEquals 1 "$result" "$output"
+    assertContains "$output" "*** Refusing unsafe remote for evil"
+}
+
+# An old git (before 2.12) has no protocol settings and runs "ext::" remotes.
+# On a file system that ignores case, "EXT::" is the same helper.
+test_manifestRemoteHelpersAreRefused() {
+    setManifest "[evil]
+remote=EXT::sh -c touch% $T/pwned
+path=evil"
+    initGroup
+    run gg sync
+    assertEquals 1 "$result" "$output"
+    assertContains "$output" "*** Refusing unsafe remote for evil"
+}
+
+# The settings also protect repositories that exist already.
+test_projectGitTurnsOffRemoteHelpers() {
+    loadCoreLibraries
+    git config --global protocol.allow always
+    run projectGit clone fd::9 x
     assertContains "$output" "transport 'fd' not allowed"
+    run projectGit clone ext::false x
+    assertContains "$output" "transport 'ext' not allowed"
 }
 
 # Bug: in a folder without its own repository, git used the one around the

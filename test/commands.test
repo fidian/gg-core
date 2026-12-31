@@ -682,3 +682,102 @@ $(manifestEntry beta ./same/)"
     assertContains "$output" "*** Refusing beta because alpha has the same path"
     assertMissing same
 }
+
+# Runs "gg sync" until it is cloning from an ssh:// remote that never answers.
+# Sets $pid, which is also its process group.
+startBlockedClone() {
+    local i
+
+    printf '#!/bin/sh\ntouch "%s/started"\nexec sleep 60\n' "$T" > "$T/ssh"
+    chmod 755 "$T/ssh"
+    set -m
+    GIT_SSH_COMMAND=$T/ssh gg sync > "$T/blocked.log" 2>&1 &
+    pid=$!
+    set +m
+
+    for i in $(seq 1 100); do
+        [[ ! -e "$T/started" ]] || return 0
+        sleep 0.1
+    done
+
+    fail "the clone did not start"
+}
+
+# Bug: "kill -9" or a power failure while cloning left a half-made project
+# that no later sync could repair.
+test_syncRepairsKilledClone() {
+    local leftover pid
+
+    makeRemote alpha
+    setManifest "[alpha]
+remote=ssh://host.invalid/alpha.git
+path=sub/alpha"
+    initGroup
+    startBlockedClone
+    assertMissing sub/alpha
+    leftover=$(echo sub/.gg-clone.*)
+    assertExists "$leftover"
+
+    # While that gg is running, another one leaves the folder alone.
+    GIT_SSH_COMMAND=false run gg sync
+    assertEquals 1 "$result" "$output"
+    assertContains "$output" "*** Leaving an unfinished clone that another gg may be using: $leftover"
+    assertExists "$leftover"
+
+    kill -9 -- "-$pid"
+    wait "$pid" 2> /dev/null || true
+    assertExists "$leftover"
+    git config --global "url.$T/remotes/.insteadOf" ssh://host.invalid/
+    run gg sync
+    assertEquals 0 "$result" "$output"
+    assertContains "$output" "*** Removing an unfinished clone: $leftover"
+    assertMissing "$leftover"
+    assertEquals alpha "$(cat sub/alpha/file)"
+    assertEquals "" "$(ls -A .gg/clones)"
+}
+
+# A clone from another computer (a shared folder or a container) may still be
+# in use, and only folders that gg listed itself are deleted.
+test_syncKeepsUnknownUnfinishedClones() {
+    makeRemote alpha
+    mkdir -p work-alpha/.gg-clone.abcdefgh
+    touch work-alpha/.gg-clone.abcdefgh/file
+    (cd work-alpha && git add . && git commit -q -m fake && git push -q origin master 2> /dev/null)
+    setManifest "$(manifestEntry alpha)"
+    initGroup
+    gg sync > /dev/null 2>&1
+    mkdir .gg-clone.other keep
+    touch keep/file
+    printf '%s\n' "other computer" 999999999 ./.gg-clone.other > .gg/clones/other
+    ln -s "$PWD/keep" link
+    mkdir keep/.gg-clone.linked
+    printf '%s\n' "$(uname -n) $(readlink /proc/self/ns/pid 2> /dev/null)" 999999999 ./link/.gg-clone.linked > .gg/clones/linked
+    printf '%s\n' "$(uname -n) $(readlink /proc/self/ns/pid 2> /dev/null)" 999999999 ./keep > .gg/clones/keep
+    run gg sync
+    assertEquals 0 "$result" "$output"
+    assertContains "$output" "that another gg may be using: .gg-clone.other"
+    assertExists .gg-clone.other
+    assertExists alpha/.gg-clone.abcdefgh/file
+    assertExists keep/.gg-clone.linked
+    assertExists keep/file
+}
+
+test_failedCloneLeavesNothing() {
+    setManifest "$(manifestEntry missing)
+$(manifestEntry existing)"
+    initGroup
+    mkdir existing
+    chmod 700 existing
+    run gg sync
+    assertEquals 2 "$result" "$output"
+    assertMissing missing
+    assertEquals "" "$(ls -A existing)"
+    assertEquals "" "$(ls -A .gg/clones)"
+    assertEquals ".gg"$'\n'"existing" "$(ls -A)"
+    # The folder is still the user's own, also after cloning.
+    makeRemote existing
+    run gg sync
+    assertEquals 1 "$result" "$output"
+    assertExists existing/file
+    assertContains "$(ls -ld existing)" "drwx------"
+}
