@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+# Determines if a remote is a path on this computer. A URL has "://" or, like
+# git@example.com:project.git, a colon before the first slash.
+#
+# $1 - Address of the remote.
+#
+# Returns 0 for a path, 1 for a URL.
+remoteIsLocal() {
+    [[ "$1" != *://* && "${1%%/*}" != *:* ]]
+}
+
+
+# Compares the addresses of two remotes. Slashes at the end and the user name
+# and password in web addresses make no difference: a user may have their own
+# in the checkout.
+#
+# $1 - Address of the remote.
+# $2 - Another address.
+#
+# Returns 0 when both are the same.
+remoteIsSame() {
+    local address addresses host scheme
+
+    addresses=()
+
+    for address in "$1" "$2"; do
+        if [[ "$address" == http://* || "$address" == https://* ]]; then
+            scheme=${address%%://*}
+            address=${address#*://}
+
+            host=${address%%/*}
+            address=$scheme://${host##*@}${address#"$host"}
+        fi
+
+        while [[ "$address" == *?/ ]]; do
+            address=${address%/}
+        done
+
+        addresses[${#addresses[@]}]=$address
+    done
+
+    if [[ "${addresses[0]}" == "${addresses[1]}" ]]; then
+        return 0
+    fi
+
+    # The same folder can have several paths.
+    remoteIsLocal "$1" && remoteIsLocal "$2" && [[ "$1" -ef "$2" ]]
+}
+
+
+# Writes the address of a remote with "HIDDEN" in place of a password or
+# token, to show it.
+#
+# $1 - Address of the remote.
+remoteWithoutSecrets() {
+    local address host scheme user
+
+    address=$1
+
+    if [[ "$address" == *://* ]]; then
+        scheme=${address%%://*}
+        address=${address#*://}
+        host=${address%%/*}
+        user=${host%@*}
+
+        # In web addresses the user name alone can be a token.
+        if [[ "$host" == *@* ]] && [[ "$user" == *:* || "$scheme" == [hH][tT][tT][pP]* ]]; then
+            address=HIDDEN@${address#"$user@"}
+        fi
+
+        # Such as "?access_token=...".
+        if [[ "$address" == *\?* ]]; then
+            address="${address%%\?*}?HIDDEN"
+        fi
+
+        address=$scheme://$address
+    fi
+
+    printf '%s\n' "$address"
+}

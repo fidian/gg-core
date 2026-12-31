@@ -456,3 +456,30 @@ test_projectForEachRefusesSamePath() {
     assertNotContains "$output" "ran two"
     assertNotContains "$output" "ran three"
 }
+
+test_remoteIsSame() {
+    loadCoreLibraries
+    remoteIsSame https://h/a.git https://h/a.git/ || fail "slash at the end"
+    remoteIsSame https://h/a "https://me:p@ss@h/a" || fail "own password"
+    remoteIsSame https://h/a https://h/b && fail "other project"
+    remoteIsSame https://h/a http://h/a && fail "other protocol"
+    remoteIsSame git@h:a other@h:a && fail "other ssh user"
+    remoteIsSame / /tmp && fail "other folder"
+    mkdir real
+    ln -s real link
+    remoteIsSame "$T/real" "$T/link" || fail "same folder"
+    true
+}
+
+test_remoteWithoutSecrets() {
+    loadCoreLibraries
+    assertEquals "https://HIDDEN@h/a" "$(remoteWithoutSecrets https://me:secret@h/a)"
+    assertEquals "https://HIDDEN@h/a" "$(remoteWithoutSecrets "https://me:se@cret@h/a")"
+    assertEquals "https://HIDDEN@h/a" "$(remoteWithoutSecrets https://token@h/a)"
+    assertEquals "ssh://HIDDEN@h/a" "$(remoteWithoutSecrets ssh://me:secret@h/a)"
+    assertEquals "https://h/a?HIDDEN" "$(remoteWithoutSecrets "https://h/a?token=secret")"
+
+    for address in https://h/@scope/a ssh://git@h/a git@h:a /srv/a@b ../a; do
+        assertEquals "$address" "$(remoteWithoutSecrets "$address")"
+    done
+}

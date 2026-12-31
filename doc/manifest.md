@@ -51,6 +51,8 @@ Examples:
 
 The remote must not start with `-`, because git would read it as an option, or with `ext::` or `fd::`.  Git's `ext::` remote helper, which runs commands, is also turned off when `gg` updates a repository or its submodules (this needs git 2.12 or newer).
 
+The address is only used to clone the project.  When you change it, `gg status` shows which checkouts still use another address and the command to change them.  Passwords and tokens in addresses are shown as `HIDDEN`.
+
 
 ### `path`
 

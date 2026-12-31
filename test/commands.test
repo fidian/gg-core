@@ -823,3 +823,38 @@ test_statusWithoutUpstreamSaysNothingExtra() {
     assertEquals 0 "$result" "$output"
     assertContains "$output"$'\n' "*** alpha: clean"$'\n'
 }
+
+# A changed remote in the manifest is shown, with a command to use it.
+test_statusShowsChangedRemote() {
+    makeRemote "it's new"
+    syncedGroup alpha
+    setManifest "[alpha]
+remote=$T/remotes/it's new.git
+path=alpha"
+    (cd .gg/manifest && git pull -q 2> /dev/null)
+    run gg status
+    assertEquals 0 "$result" "$output"
+    assertContains "$output" "The remote is '$T/remotes/alpha.git' instead of '$T/remotes/it's new.git'"
+    assertContains "$output" "git -C $PWD/alpha remote set-url origin "
+    # The command works as it is shown.
+    eval "$(printf '%s\n' "$output" | sed -n 's/^To change it: *//p')"
+    run gg status
+    assertNotContains "$output" "The remote is"
+}
+
+test_statusAcceptsSameRemote() {
+    makeRemote alpha
+    setManifest "[alpha]
+remote=../remotes/alpha.git
+path=alpha"
+    initGroup
+    gg sync > /dev/null 2>&1
+    git config --global url.https://mirror.invalid/.insteadOf "$T/remotes/"
+    assertNotContains "$(gg status 2>&1)" "The remote is"
+    (cd alpha && git remote set-url origin "$T/work-alpha/../remotes/alpha.git/")
+    assertNotContains "$(gg status 2>&1)" "The remote is"
+    (cd alpha && git remote rename origin upstream)
+    run gg status
+    assertEquals 0 "$result" "$output"
+    assertNotContains "$output" "The remote is"
+}

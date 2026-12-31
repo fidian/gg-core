@@ -22,7 +22,7 @@ cmdStatus() {
 # Returns 1 when the project's path is unsafe, it is not a git repository or
 # git has an error, otherwise returns true.
 cmdStatusEach() {
-    local path
+    local path root
 
     path="$(getProjectPath "$1")" || return 1
 
@@ -38,9 +38,11 @@ cmdStatusEach() {
         return 0
     fi
 
+    root=$PWD
     (
         projectEnter "$1" "$path" || return 1
-        cmdStatusShow "$1"
+        cmdStatusShow "$1" || return 1
+        cmdStatusRemote "$1" "$root"
     )
 }
 
@@ -116,4 +118,39 @@ cmdStatusCommits() {
     if [[ "$pull" -gt 0 ]]; then
         printf ', %s%s to pull' "$pull" "$word"
     fi
+}
+
+
+# Warns when the project's remote in the manifest is not the address that the
+# checkout uses. gg does not change it.
+#
+# The configured address is read as it is, without the replacements of
+# url.*.insteadOf that "git remote" shows.
+#
+# $1 - Project identifier.
+# $2 - The group's folder.
+#
+# Returns nothing.
+cmdStatusRemote() {
+    local actual desired
+
+    desired=$(getProjectConfig "$1" remote)
+    actual=$(git config remote.origin.url) || return 0
+
+    # A remote that starts with "-" is refused when cloning.
+    if [[ -z "$desired" || "$desired" == -* || -z "$actual" ]]; then
+        return 0
+    fi
+
+    # Git saves local paths as absolute paths.
+    if remoteIsLocal "$desired" && [[ "$desired" != /* ]]; then
+        desired=$2/$desired
+    fi
+
+    if remoteIsSame "$desired" "$actual"; then
+        return 0
+    fi
+
+    safeText "The remote is '$(remoteWithoutSecrets "$actual")' instead of '$(remoteWithoutSecrets "$desired")'"
+    safeText "To change it:  git -C $(printf '%q' "$PWD") remote set-url origin $(printf '%q' "$(remoteWithoutSecrets "$desired")")"
 }
