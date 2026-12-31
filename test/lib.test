@@ -497,6 +497,23 @@ test_projectForEachNestingWithFilter() {
     assertEquals "mid2 in [a/]"$'\n'"deep in [a/b/]" "$output"
 }
 
+# A project without a remote is only around others when it is there: it can not
+# be cloned.
+test_projectForEachNestingWithoutRemote() {
+    loadCoreLibraries
+    manifestParse $'[here]\npath=a\n[in]\nremote=x\npath=a/b\n[gone]\npath=c\n[alone]\nremote=x\npath=c/d'
+    mkdir -p a/other
+    eachCommand() {
+        echo "$1 in [$projectParentPath]"
+    }
+    # shellcheck disable=SC2034
+    projectForEachSet=projects
+    run projectForEach eachCommand
+    assertEquals 0 "$result" "$output"
+    assertContains "$output" "in in [a/]"
+    assertContains "$output" "alone in []"
+}
+
 test_projectForEachRefusesSamePath() {
     loadCoreLibraries
     manifestParse $'[one]\npath=same/x\n[other]\npath=other\n[two]\npath=./same//x/\n[three]\npath=same/x'
