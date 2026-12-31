@@ -187,15 +187,16 @@ cmdSyncNoUpstream() {
 # Returns 0 on success.  When there are merge conflicts, they stay for the
 # user to resolve and this returns 2.  Returns 1 for other problems.
 cmdSyncCombine() {
-    local mark operation upstream
+    local mark operation started upstream
 
     if [[ -n "$(git rev-list -n 1 --merges "$1..HEAD" --)" ]]; then
         echo "Found local merge commits.  Merging, because a rebase would remove them."
     else
-        # git writes this in the reflog when it starts the rebase.
+        # git writes this in the reflog when it starts the rebase, unless the
+        # user turned the reflog off.
         mark="gg sync $$"
 
-        if GIT_REFLOG_ACTION=$mark projectGit rebase "$1"; then
+        if GIT_REFLOG_ACTION=$mark projectGit -c core.logAllRefUpdates=true rebase "$1"; then
             return 0
         fi
 
@@ -205,7 +206,11 @@ cmdSyncCombine() {
         operation=$(projectOperation) || return 1
 
         if [[ -n "$operation" ]]; then
-            if [[ "$(git log -g -n 1 --format=%gs HEAD --)" != "$mark"[\ :]* ]]; then
+            # With log.showSignature, git would show more than the mark. Older
+            # versions do not have the option "--no-show-signature".
+            started=$(git -c log.showSignature=false log -g -n 1 --format=%gs HEAD --) || return 1
+
+            if [[ "$started" != "$mark"[\ :]* ]]; then
                 echo "Something else started in this repository at the same time.  Sync again when it is finished."
 
                 return 1

@@ -93,6 +93,46 @@ test_syncPushesResolvedMerge() {
     assertContains "$(remoteLog alpha)" "resolved"
 }
 
+# Bug: without a reflog, sync did not know that the rebase was its own.
+test_syncMergesWithoutReflog() {
+    git config --global core.logAllRefUpdates false
+    syncedGroup alpha
+    commitIn alpha file other
+    commitIn alpha file alpha
+    pushToRemote alpha file theirs
+    run gg sync
+    assertEquals 0 "$result" "$output"
+    assertContains "$output" "Rebase failed."
+    assertEquals theirs "$(cat alpha/file)"
+}
+
+# Bug: with log.showSignature, sync did not know that the rebase was its own.
+test_syncMergesSignedCommits() {
+    # Only pretends to sign and verify.
+    cat > "$T/sign" <<'EOF'
+#!/bin/sh
+case "$*" in
+    *--verify*) echo "gpg: Good signature" >&2; echo "[GNUPG:] GOODSIG 1 me";;
+    *) cat > /dev/null; echo "[GNUPG:] SIG_CREATED " >&2; printf -- '-----BEGIN PGP SIGNATURE-----\n\nx\n-----END PGP SIGNATURE-----\n';;
+esac
+EOF
+    chmod 755 "$T/sign"
+    git config --global gpg.program "$T/sign"
+    git config --global user.signingKey me
+    git config --global commit.gpgSign true
+    git config --global log.showSignature true
+    syncedGroup alpha
+    commitIn alpha file mine
+    pushToRemote alpha file theirs
+    # Without this, the test would not show anything. git before 2.10 does not
+    # have the setting.
+    assertContains "$(cd alpha && git log -n 1 --show-signature 2>&1)" "Good signature"
+    run gg sync
+    assertNotContains "$output" "Something else started"
+    assertContains "$output" "Rebase failed.  Falling back to a standard merge."
+    [[ ! -e alpha/.git/rebase-merge && ! -e alpha/.git/rebase-apply ]] || fail "the rebase was not stopped"
+}
+
 # A tag or branch with the short name of the remote branch is something else.
 test_syncMergesRemoteBranchNotTag() {
     syncedGroup alpha
@@ -594,7 +634,7 @@ test_syncTurnsOffRemoteHelpers() {
     PATH="$T/bin:$PATH" run gg sync
     assertEquals 1 "$result" "$output"
 
-    for command in "fetch" "merge --ff-only" "merge --ff origin/" "rebase refs/"; do
+    for command in "fetch" "merge --ff-only" "merge --ff origin/" "-c core.logAllRefUpdates=true rebase refs/"; do
         grep -q -e "^-c protocol.ext.allow=never -c protocol.fd.allow=never $command" "$T/calls" || fail "$command"
     done
 }
