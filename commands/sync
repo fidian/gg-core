@@ -5,36 +5,17 @@ commandAdd sync cmdSync
 cmdSyncHelp() {
     cat <<EOF
    sync               Synchronize local repositories with remotes.  This
-                      attempts to rebase and falls back to pull/push.
+                      rebases local commits, or merges when that fails, and
+                      pushes them.  Submodules are updated.
 EOF
 }
 
 
 # Synchronize projects.
 #
-# The manifest and gg-core are synchronized first and then loaded again, so
-# new projects and new commands are used right away (gg-core issue #1).
-#
 # Returns the number of failed projects (at most 254).
-#
-# projectForEachSet is read by projectFilter (Bash variables are dynamically
-# scoped), which ShellCheck cannot see.
-# shellcheck disable=SC2034
 cmdSync() {
-    local failures projectForEachSet
-
-    failures=0
-    projectForEachSet=tools
-    projectForEach cmdSyncEach || failures=$?
-    reloadCore
-    projectForEachSet=projects
-    projectForEach cmdSyncEach || failures=$((failures + $?))
-
-    if [[ "$failures" -gt 254 ]]; then
-        failures=254
-    fi
-
-    return "$failures"
+    projectForEachToolsFirst cmdSyncEach
 }
 
 
@@ -45,90 +26,57 @@ cmdSync() {
 #
 # $1 - Project identifier.
 #
-# Returns true on success, no path, or no remote (none of those are errors
-# that should skip all future work).  Returns 1 when the path, remote or
-# branch is unsafe.  Otherwise this returns git's or cmdSyncSynchronize's
-# return codes.
+# Returns 0 on success, no path, or no remote.  Otherwise this returns the
+# return code of projectCloneMissing or cmdSyncSynchronize.
 cmdSyncEach() {
-    local path remote
+    local cloned path
 
-    path="$(getProjectPath "$1")" || return 1
+    projectCloneMissing "$1" || return
 
     if [[ -z "$path" ]]; then
-        status "No path set for $1"
-
         return 0
     fi
 
-    if [[ ! -d "$path" ]]; then
-        remote="$(getProjectConfig "$1" remote)"
-
-        if [[ -z "$remote" ]]; then
-            status "No remote set for $1"
-
-            return 0
-        fi
-
-        projectClone "$1" "$path" || return
-        cmdSyncSynchronize "$path"
-
-        return
+    if ! $cloned; then
+        status "Synchronizing $1"
     fi
 
-    status "Synchronizing $1"
-    cmdSyncSynchronize "$path"
-}
-
-
-# Push changes to a remote repository.
-#
-# Attempts to be intelligent about this and will only push if there are
-# commits locally that do not exist in the remote.
-#
-# $1 - Remote's name and branch (remote/remote-branch).
-#
-# Returns nothing.
-cmdSyncPush() {
-    # Test to see if '@{push}' is supported
-    if git log --oneline '@{push}..' > /dev/null 2>&1; then
-        # Supported.  Now check if there are commits
-        if [[ -n "$(git log --oneline '@{push}..')" ]]; then
-            git push
-        fi
-
-        return 0
-    fi
-
-    # Fall back to using the remote name and branch
-    if [[ -n "$(git log --oneline "$1..")" ]]; then
-        git push
-    fi
+    cmdSyncSynchronize "$1" "$path"
 }
 
 
 # Synchronize a git repository.
 #
 # First runs a fetch to get the history from the remote repository.  After
-# that it will attempt to fast forward, rebase, or merge (in that order).
-# Finally, the submodules would be updated.
+# that it will attempt to fast forward, rebase, or merge (in that order) and
+# push.  Finally, the submodules are updated.
 #
-# $1 - Project name from the config
+# $1 - Project identifier.
+# $2 - Path of the project.
 #
-# Returns true (0) on success, or non-zero with errors.
+# Returns 0 when everything worked, otherwise non-zero.
 cmdSyncSynchronize() {
     (
-        local head ref remote remoteBranch remoteRef
+        local base branch commit head moveSubmodules operation remote result
+        local upstream
 
-        cd "$1" || return 1
+        projectEnter "$1" "$2" || return 1
+        operation=$(cmdSyncOperation) || return 1
 
-        if ! ref=$(git symbolic-ref -q HEAD); then
+        if [[ -n "$operation" ]]; then
+            echo "A $operation is in progress.  Finish or abort it, then sync again."
+
+            return 1
+        fi
+
+        if ! branch=$(git symbolic-ref -q HEAD); then
             echo "Not on a branch (detached HEAD).  Check out a branch first."
 
             return 1
         fi
 
-        head=${ref#refs/heads/}
-        remote=$(git config "branch.$head.remote" || echo "")
+        branch=${branch#refs/heads/}
+        remote=$(git config "branch.$branch.remote") || remote=
 
         if [[ -z "$remote" ]]; then
             cat <<EOF
@@ -137,42 +85,215 @@ EOF
             return 1
         fi
 
-        remoteRef=$(git config "branch.$head.merge")
-        remoteBranch=${remoteRef#refs/heads/}
+        # Update history.  The remote "." is this same repository: the branch
+        # tracks another local branch.
+        if [[ "$remote" != . ]]; then
+            projectGit fetch || return
+        fi
 
-        # Update history
-        git fetch || return
+        # Empty when there is no commit yet.
+        head=$(git rev-parse -q --verify HEAD) || head=
+        upstream=$(git rev-parse -q --verify --symbolic-full-name '@{upstream}' 2> /dev/null) || upstream=
 
-        # Attempt to just pull when there's no changes
-        if [[ "$(git merge-base "$remote/$remoteBranch" HEAD)" == "$(git rev-parse HEAD)" ]]; then
-            git merge --ff "$remote/$remoteBranch"
-            git submodule update --init --recursive
+        if [[ -z "$upstream" ]]; then
+            cmdSyncNoUpstream "$branch" "$remote" "$head"
 
+            return
+        fi
+
+        # Checked before anything changes, while the submodules still match
+        # the current commit.
+        moveSubmodules=true
+        cmdSyncCheckSubmodules || moveSubmodules=false
+
+        commit=$(git rev-parse "$upstream")
+        base=$(git merge-base HEAD "$upstream" 2> /dev/null) || base=
+        result=0
+
+        if [[ "$base" == "$head" ]]; then
+            # There are no local commits.
+            projectGit merge --ff-only "$upstream" || return
+        else
+            # With nothing new on the remote there is only the push.
+            if [[ "$base" != "$commit" ]]; then
+                cmdSyncCombine "$upstream" || return
+            fi
+
+            if [[ "$remote" == . ]]; then
+                echo "This branch tracks the local branch '${upstream#refs/heads/}', so nothing is pushed."
+            else
+                cmdSyncPush "$upstream" || result=1
+            fi
+        fi
+
+        if ! $moveSubmodules; then
+            result=1
+        elif [[ -f .gitmodules ]]; then
+            projectGit submodule update --init --recursive || result=1
+        fi
+
+        return "$result"
+    )
+}
+
+
+# Finds out if the user is in the middle of something in this repository.
+#
+# Writes what it is, or nothing.
+cmdSyncOperation() {
+    local gitDir
+
+    gitDir=$(git rev-parse --git-dir) || return 1
+
+    if [[ -e "$gitDir/MERGE_HEAD" ]]; then
+        echo "merge"
+    elif [[ -e "$gitDir/rebase-apply/applying" ]]; then
+        echo "git am"
+    elif [[ -e "$gitDir/rebase-merge" || -e "$gitDir/rebase-apply" ]]; then
+        echo "rebase"
+    elif [[ -e "$gitDir/CHERRY_PICK_HEAD" ]]; then
+        echo "cherry-pick"
+    elif [[ -e "$gitDir/REVERT_HEAD" ]]; then
+        echo "revert"
+    elif [[ -e "$gitDir/sequencer" ]]; then
+        # Between two commits of the series.
+        echo "cherry-pick or revert"
+    fi
+}
+
+
+# Explains why the current branch can not be compared with its remote.
+#
+# $1 - Current branch.
+# $2 - Name of the remote.
+# $3 - Current commit, or empty when there is none.
+#
+# Returns 0 when both sides are empty, 1 otherwise.
+cmdSyncNoUpstream() {
+    local remoteBranch
+
+    if [[ -z "$3" && -z "$(git for-each-ref --count=1 "refs/remotes/$2/")" ]]; then
+        echo "Nothing to synchronize yet.  The remote repository is empty."
+
+        return 0
+    fi
+
+    remoteBranch=$(git config "branch.$1.merge") || remoteBranch=
+    remoteBranch=${remoteBranch#refs/heads/}
+
+    if [[ "$2" == . ]]; then
+        echo "This branch tracks the local branch '$remoteBranch', which does not exist."
+    else
+        echo "The branch '$remoteBranch' was not found on the remote '$2'."
+    fi
+
+    if [[ -n "$3" ]]; then
+        echo "To push this branch:  git push -u origin HEAD"
+    else
+        echo "Check out one of the remote's branches."
+    fi
+
+    return 1
+}
+
+
+# Combines local commits with new commits from the remote.
+#
+# A rebase would flatten local merge commits, so these are only merged.
+#
+# $1 - The upstream branch, as a full reference name.
+#
+# Returns 0 on success.  When there are merge conflicts, they stay for the
+# user to resolve and this returns 2.  Returns 1 for other problems.
+cmdSyncCombine() {
+    if [[ -n "$(git rev-list -n 1 --merges "$1..HEAD" --)" ]]; then
+        echo "Found local merge commits.  Merging, because a rebase would remove them."
+    else
+        if projectGit rebase "$1"; then
             return 0
         fi
 
-        if git rebase "$remote/$remoteBranch"; then
-            # Rebase successful
-            cmdSyncPush "$remote/$remoteBranch"
-            git submodule update --init --recursive
-
-            return 0
-        fi
-
-        # Fall back to a merge and possibly have merge conflicts
         echo "Rebase failed.  Falling back to a standard merge."
-        git rebase --abort || git checkout "$head"
 
-        if git merge "$remote/$remoteBranch"; then
-            cmdSyncPush "$remote/$remoteBranch"
-            git submodule update --init --recursive
-
-            return 0
+        # The rebase may have stopped before it started, such as when files
+        # have changes.  There was none before (see cmdSyncOperation), so one
+        # that is in progress now is from the line above.
+        if [[ -n "$(cmdSyncOperation)" ]]; then
+            git rebase --abort || return 1
         fi
+    fi
 
-        echo ""
+    # "--ff" overrides a merge.ff setting that only allows fast forwards.
+    if projectGit merge --ff "$1"; then
+        return 0
+    fi
+
+    echo ""
+
+    if [[ -n "$(git ls-files --unmerged)" ]]; then
         echo "Resolve merge conflicts, commit, then sync again."
 
         return 2
-    )
+    fi
+
+    echo "The merge failed.  Nothing was pushed."
+
+    return 1
+}
+
+
+# Push changes to a remote repository.
+#
+# Attempts to be intelligent about this and will only push if there are
+# commits locally that do not exist in the remote.
+#
+# $1 - The upstream branch, as a full reference name.
+#
+# Returns git's return code, or 0 when there is nothing to push.
+cmdSyncPush() {
+    local commits
+
+    # '@{push}' is where "git push" would push to.  It fails with an old git
+    # or when that branch does not exist yet; then use the upstream branch.
+    commits=$(git rev-list -n 1 '@{push}..HEAD' -- 2> /dev/null) ||
+        commits=$(git rev-list -n 1 "$1..HEAD" --) || return
+
+    if [[ -n "$commits" ]]; then
+        projectGit push
+    fi
+}
+
+
+# Checks that "git submodule update" will not lose commits.  It moves each
+# submodule to the commit that the project wants.  Commits that were made in a
+# submodule without a branch are hard to find again after that.
+#
+# A submodule that is at the wanted commit is fine: the project remembers it.
+#
+# Returns 1 and shows a message when the submodules must stay as they are.
+cmdSyncCheckSubmodules() {
+    local lost path
+
+    [[ -f .gitmodules ]] || return 0
+
+    # git runs this with sh in each submodule.  $sha1 is the wanted commit.
+    # shellcheck disable=SC2016
+    lost=$(git submodule --quiet foreach --recursive '
+        head=$(git rev-parse -q --verify HEAD) || exit 0
+        [ "$head" != "$sha1" ] || exit 0
+        [ -z "$(git rev-list -n 1 HEAD --not --branches --tags --remotes)" ] ||
+            echo "${displaypath:-$name}"
+    ') || return 1
+
+    if [[ -n "$lost" ]]; then
+        echo "Not updating submodules.  These have commits that are not on any branch:"
+
+        while read -r path; do
+            safeText "  $path"
+        done <<< "$lost"
+
+        echo "Create a branch there (git checkout -b NAME), then sync again."
+
+        return 1
+    fi
 }

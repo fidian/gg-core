@@ -1,0 +1,378 @@
+#!/usr/bin/env bash
+# Tests share variables through the helpers ($T, $output, $result) and
+# define functions that gg-core calls by name.
+# Single-quoted scripts for "sh -c" and "bash -c" are intended (SC2016).
+# shellcheck disable=SC2016,SC2034,SC2154,SC2317,SC2329
+# Tests for how "gg sync" combines local and remote commits, and for its
+# failures. Losing the user's work is the worst that can happen here.
+
+# Prints the subject of each commit in a bare remote, newest first.
+remoteLog() {
+    git --git-dir="$T/remotes/$1.git" log --format=%s "${2-master}"
+}
+
+# Makes every push to a remote fail.
+rejectPushes() {
+    mkdir -p "$T/remotes/$1.git/hooks"
+    printf '#!/bin/sh\necho denied\nexit 1\n' > "$T/remotes/$1.git/hooks/pre-receive"
+    chmod 755 "$T/remotes/$1.git/hooks/pre-receive"
+}
+
+test_syncRebasesLocalCommits() {
+    syncedGroup alpha
+    commitIn alpha local mine
+    pushToRemote alpha remote theirs
+    run gg sync
+    assertEquals 0 "$result" "$output"
+    # A merge would have added a commit.
+    assertEquals "change local locally,change remote,first commit of alpha," "$(remoteLog alpha | tr '\n' ,)"
+}
+
+# Two commits that conflict one after the other, but not in the end result,
+# can be merged and not rebased.
+test_syncMergesWhenRebaseFails() {
+    syncedGroup alpha
+    commitIn alpha file other
+    commitIn alpha file alpha
+    commitIn alpha local mine
+    pushToRemote alpha file theirs
+    run gg sync
+    assertEquals 0 "$result" "$output"
+    assertContains "$output" "Rebase failed."
+    assertEquals theirs "$(cat alpha/file)"
+    assertEquals mine "$(cat alpha/local)"
+    assertEquals master "$(cd alpha && git symbolic-ref --short HEAD)"
+    assertMissing alpha/.git/rebase-merge
+    # The merge was pushed.
+    assertContains "$(remoteLog alpha)" "Merge remote-tracking branch"
+    assertEquals "" "$(cd alpha && git status --porcelain)"
+}
+
+# Bug: a rebase flattened local merge commits.
+test_syncKeepsLocalMergeCommits() {
+    syncedGroup alpha
+    (cd alpha && git checkout -q -b side)
+    commitIn alpha side side
+    (cd alpha && git checkout -q master)
+    commitIn alpha main main
+    (cd alpha && git merge -q --no-ff -m "local merge" side)
+    pushToRemote alpha remote theirs
+    run gg sync
+    assertEquals 0 "$result" "$output"
+    assertContains "$(remoteLog alpha)" "local merge"
+    assertExists alpha/remote
+}
+
+# Bug: commits were rebased even when there was nothing new, which flattened
+# merge commits and changed commits for no reason.
+test_syncOnlyPushesWhenRemoteHasNothingNew() {
+    local before
+
+    syncedGroup alpha
+    (cd alpha && git checkout -q -b side)
+    commitIn alpha side side
+    (cd alpha && git checkout -q master && git merge -q --no-ff -m "local merge" side)
+    before=$(cd alpha && git rev-parse HEAD)
+    run gg sync
+    assertEquals 0 "$result" "$output"
+    assertEquals "$before" "$(git --git-dir="$T/remotes/alpha.git" rev-parse master)"
+    assertNotContains "$output" "Merging"
+}
+
+# After the user resolved and committed a conflict, the next sync pushes it.
+test_syncPushesResolvedMerge() {
+    syncedGroup alpha
+    commitIn alpha file mine
+    pushToRemote alpha file theirs
+    run gg sync
+    assertEquals 1 "$result" "$output"
+    assertContains "$output" "Resolve merge conflicts"
+    (cd alpha && echo both > file && git add file && git commit -q -m resolved)
+    run gg sync
+    assertEquals 0 "$result" "$output"
+    assertContains "$(remoteLog alpha)" "resolved"
+}
+
+# Bug: syncing in the middle of a merge lost the merge, so committing the
+# result undid the remote's changes.
+test_syncStopsDuringMerge() {
+    syncedGroup alpha
+    commitIn alpha file mine
+    pushToRemote alpha file theirs
+    gg sync > /dev/null 2>&1
+    (cd alpha && echo both > file && git add file)
+    assertExists alpha/.git/MERGE_HEAD
+    run gg sync
+    assertEquals 1 "$result" "$output"
+    assertContains "$output" "A merge is in progress."
+    assertExists alpha/.git/MERGE_HEAD
+    assertEquals both "$(cat alpha/file)"
+}
+
+# Starts something with a conflict and checks that sync leaves it as it is.
+#
+# $1 - Expected name.
+# $2 - File in .git that shows it is in progress.
+# $3-$@ - Command.
+checkSyncStopsDuring() {
+    local before name state
+
+    name=$1
+    state=$2
+    shift 2
+    (cd alpha && git reset -q --hard master && "$@" > /dev/null 2>&1)
+    assertExists "alpha/.git/$state"
+    before=$(cd alpha && git status --porcelain && git rev-parse HEAD)
+    run gg sync
+    assertEquals 1 "$result" "$output"
+    assertContains "$output" "A $name is in progress."
+    assertExists "alpha/.git/$state"
+    assertEquals "$before" "$(cd alpha && git status --porcelain && git rev-parse HEAD)"
+}
+
+test_syncStopsDuringOtherOperations() {
+    syncedGroup alpha
+    (cd alpha && git checkout -q -b other)
+    commitIn alpha file other
+    (cd alpha && git format-patch -q -1 -o "$T/patches" && git checkout -q master)
+    commitIn alpha file mine
+    commitIn alpha file mine2
+    checkSyncStopsDuring cherry-pick CHERRY_PICK_HEAD git cherry-pick other
+    (cd alpha && git cherry-pick --abort)
+    checkSyncStopsDuring revert REVERT_HEAD git revert --no-edit HEAD~1
+    (cd alpha && git revert --abort)
+    checkSyncStopsDuring "git am" rebase-apply git am "$T"/patches/*
+    (cd alpha && git am --abort)
+    checkSyncStopsDuring rebase rebase-merge git rebase -m other
+}
+
+# Files with changes stop the rebase before it starts. Nothing is lost.
+test_syncKeepsUncommittedChanges() {
+    syncedGroup alpha
+    commitIn alpha local mine
+    pushToRemote alpha remote theirs
+    echo work > alpha/file
+    run gg sync
+    assertEquals work "$(cat alpha/file)"
+    assertEquals master "$(cd alpha && git symbolic-ref --short HEAD)"
+    # Merging works, because that file is not in the remote's changes.
+    assertEquals 0 "$result" "$output"
+    assertContains "$(remoteLog alpha)" "change local locally"
+}
+
+# "Resolve merge conflicts" is only for real conflicts.
+test_syncReportsFailedMergeWithoutConflicts() {
+    syncedGroup alpha
+    commitIn alpha local mine
+    pushToRemote alpha file theirs
+    echo work > alpha/file
+    run gg sync
+    assertEquals 1 "$result" "$output"
+    assertNotContains "$output" "Resolve merge conflicts"
+    assertContains "$output" "The merge failed."
+    assertEquals work "$(cat alpha/file)"
+}
+
+# Bug: these failures were hidden and gg exited with 0.
+test_syncReportsFailedFastForward() {
+    syncedGroup alpha
+    pushToRemote alpha file theirs
+    echo work > alpha/file
+    run gg sync
+    assertEquals 1 "$result" "$output"
+    assertEquals work "$(cat alpha/file)"
+}
+
+test_syncReportsFailedPush() {
+    syncedGroup alpha
+    rejectPushes alpha
+    commitIn alpha local mine
+    run gg sync
+    assertEquals 1 "$result" "$output"
+    # After a rebase.
+    git --git-dir="$T/remotes/alpha.git" fetch -q "$T/work-alpha" 2> /dev/null
+    (cd "$T/work-alpha" && echo x > x && git add x && git commit -q -m x && git --git-dir="$T/remotes/alpha.git" fetch -q "$T/work-alpha" +master:master 2> /dev/null)
+    run gg sync
+    assertEquals 1 "$result" "$output"
+    assertExists alpha/x
+}
+
+test_syncReportsFailedFetch() {
+    syncedGroup alpha
+    mv "$T/remotes/alpha.git" "$T/remotes/moved.git"
+    run gg sync
+    assertEquals 1 "$result" "$output"
+}
+
+# A branch that tracks a branch with another name can not be pushed with
+# git's default settings. git explains it and it counts as failed.
+test_syncReportsUnpushedBranchWithOtherName() {
+    syncedGroup alpha
+    (cd alpha && git checkout -q -b topic origin/master)
+    git config --global push.default simple
+    commitIn alpha local mine
+    run gg sync
+    assertEquals 1 "$result" "$output"
+}
+
+test_syncWithoutRemoteBranchSetting() {
+    syncedGroup alpha
+    (cd alpha && git checkout -q -b topic)
+    run gg sync
+    assertEquals 1 "$result" "$output"
+    assertContains "$output" "No remote is set for this branch."
+}
+
+# An empty remote repository is normal for a new project.
+test_syncEmptyRepository() {
+    git init -q --bare "$T/remotes/alpha.git"
+    setManifest "$(manifestEntry alpha)"
+    initGroup
+    run gg sync
+    assertEquals 0 "$result" "$output"
+    assertContains "$output" "The remote repository is empty."
+    run gg sync
+    assertEquals 0 "$result" "$output"
+    # The first commit arrives later.
+    git clone -q "$T/remotes/alpha.git" "$T/first" 2> /dev/null
+    commitIn "$T/first" file one
+    (cd "$T/first" && git push -q origin master 2> /dev/null)
+    run gg sync
+    assertEquals 0 "$result" "$output"
+    assertEquals one "$(cat alpha/file)"
+}
+
+test_syncMissingUpstreamBranch() {
+    syncedGroup alpha
+    (cd alpha && git checkout -q -b topic && git config branch.topic.remote origin && git config branch.topic.merge refs/heads/gone)
+    run gg sync
+    assertEquals 1 "$result" "$output"
+    assertContains "$output" "The branch 'gone' was not found on the remote 'origin'."
+    assertContains "$output" "git push -u origin HEAD"
+    assertNotContains "$output" "Resolve merge conflicts"
+    # Without a commit there is nothing to push.
+    (cd alpha && git checkout -q --orphan empty && git rm -q -rf . && git config branch.empty.remote origin && git config branch.empty.merge refs/heads/gone)
+    run gg sync
+    assertEquals 1 "$result" "$output"
+    assertContains "$output" "Check out one of the remote's branches."
+}
+
+test_syncBranchThatTracksLocalBranch() {
+    syncedGroup alpha
+    (cd alpha && git checkout -q -b topic && git config branch.topic.remote . && git config branch.topic.merge refs/heads/master)
+    commitIn alpha local mine
+    (cd alpha && git checkout -q master)
+    commitIn alpha main main
+    (cd alpha && git checkout -q topic)
+    run gg sync
+    assertEquals 0 "$result" "$output"
+    assertExists alpha/main
+    assertContains "$output" "tracks the local branch 'master', so nothing is pushed"
+    assertEquals "first commit of alpha" "$(remoteLog alpha)"
+}
+
+# Bug: with a clone that failed, sync went on in a folder that is not there.
+test_syncStopsAfterFailedClone() {
+    setManifest "$(manifestEntry missing)"
+    initGroup
+    run gg sync
+    assertEquals 1 "$result" "$output"
+    assertNotContains "$output" "Skipping missing"
+}
+
+# Makes a group with alpha, which has the submodule "sub module".
+submoduleGroup() {
+    git config --global protocol.file.allow always
+    makeRemote lib
+    makeRemote alpha
+    (
+        cd "$T/work-alpha" &&
+            git submodule --quiet add "$T/remotes/lib.git" "sub module" &&
+            git commit -q -m "add submodule" &&
+            git push -q origin master 2> /dev/null
+    ) || fail "could not add the submodule"
+    setManifest "$(manifestEntry alpha)"
+    initGroup
+}
+
+# Updates lib and the submodule in alpha's remote.
+updateSubmoduleRemote() {
+    pushToRemote lib file "$1"
+    (
+        cd "$T/work-alpha/sub module" &&
+            git pull -q origin master 2> /dev/null &&
+            cd .. &&
+            git commit -q -am "update submodule" &&
+            git push -q origin master 2> /dev/null
+    ) || fail "could not update the submodule"
+}
+
+test_syncUpdatesSubmodules() {
+    submoduleGroup
+    run gg sync
+    assertEquals 0 "$result" "$output"
+    assertEquals lib "$(cat "alpha/sub module/file")"
+    # Fast forward.
+    updateSubmoduleRemote two
+    run gg sync
+    assertEquals 0 "$result" "$output"
+    assertEquals two "$(cat "alpha/sub module/file")"
+    # Rebase.
+    updateSubmoduleRemote three
+    commitIn alpha local mine
+    run gg sync
+    assertEquals 0 "$result" "$output"
+    assertEquals three "$(cat "alpha/sub module/file")"
+}
+
+test_syncReportsFailedSubmodule() {
+    submoduleGroup
+    mv "$T/remotes/lib.git" "$T/remotes/moved.git"
+    run gg sync
+    assertEquals 1 "$result" "$output"
+    assertExists alpha/file
+}
+
+# Bug: commits in a submodule that are on no branch were hard to find again
+# after sync moved the submodule.
+test_syncKeepsCommitsInSubmodule() {
+    submoduleGroup
+    gg sync > /dev/null 2>&1
+    commitIn "alpha/sub module" work mine
+    updateSubmoduleRemote two
+    git config --global submodule.recurse true
+    run gg sync
+    assertEquals 1 "$result" "$output"
+    assertContains "$output" "commits that are not on any branch"
+    assertContains "$output" "  sub module"
+    assertExists "alpha/sub module/work"
+    # The project itself was updated.
+    assertEquals "update submodule" "$(cd alpha && git log -1 --format=%s)"
+    # With a branch the commit is safe.
+    git -C "alpha/sub module" branch keep
+    run gg sync
+    assertEquals 0 "$result" "$output"
+    assertEquals two "$(cat "alpha/sub module/file")"
+    git -C "alpha/sub module" rev-parse -q --verify keep > /dev/null || fail "branch is gone"
+}
+
+# Bug: "ext::" was only blocked for the project itself.
+test_syncBlocksExtInSubmodulesAndFetch() {
+    git config --global protocol.allow always
+    syncedGroup alpha
+    (
+        cd "$T/work-alpha" &&
+            printf '[submodule "s"]\n\tpath = s\n\turl = ext::sh -c touch%% %s/pwned-sub\n' "$T" > .gitmodules &&
+            git update-index --add --cacheinfo "160000,$(git rev-parse HEAD),s" &&
+            git add .gitmodules &&
+            git commit -q -m s &&
+            git push -q origin master 2> /dev/null
+    ) || fail "could not add the submodule"
+    run gg sync
+    assertEquals 1 "$result" "$output"
+    assertMissing "$T/pwned-sub"
+    (cd alpha && git config remote.origin.url "ext::sh -c touch% $T/pwned-fetch")
+    gg sync > /dev/null 2>&1
+    gg pull > /dev/null 2>&1
+    assertMissing "$T/pwned-fetch"
+}
