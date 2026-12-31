@@ -54,7 +54,7 @@ Publish the Git Repository
 Excellent work. Now we publish this repository somewhere. This step changes a lot, depending on where you host your files. Only a very generic set of instructions are shown here.
 
     $ git remote add origin git@github.com:fidian/gg-demo-manifest.git
-    $ git push -u origin master
+    $ git push -u origin HEAD
     Counting objects: 3, done.
     Delta compression using up to 8 threads.
     Compressing objects: 100% (2/2), done.

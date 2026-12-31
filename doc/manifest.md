@@ -30,9 +30,9 @@ If this were a useful file and someone ran `gg sync` in an initialized directory
 INI Format and Keys
 -------------------
 
-The format is an INI file so that additional properties can be associated with each project. Section names are just identifiers and are used for display purposes only. There is a `default` section that can provide default values if the project does not list a setting, though it is of no use right now.
+The format is an INI file so that additional properties can be associated with each project. Section names are just identifiers and are used for display purposes only. A section named `default` is not a project. It has the values for projects that do not list a setting, such as `branch=main` or `tags=work`. It does not change gg's own repositories, `.gg/gg-core` and `.gg/manifest`, and neither does a section with one of these names.
 
-Comments are supported with either `#` or `;` as the first character on the line.  Spaces around section names, keys and values are removed.  When a key is listed twice in a section, the last value is used (except `tags`, below).  Section names and keys are case sensitive: `[App]` and `[app]` are two projects, and `Path=` is not `path=`.  Values are used as written: backslashes and a trailing `=` are kept.  When a section is listed twice, its settings are merged into one project.  A section with no settings at all, only `[name]`, is a project without a path; `gg` reports "No path set" for it.
+Comments are supported with either `#` or `;` as the first character on the line.  Spaces around section names, keys and values are removed.  When a key is listed twice in a section, the last value is used (except `tags`, below).  Section names and keys are case sensitive: `[App]` and `[app]` are two projects, and `Path=` is not `path=`.  Settings before the first section are ignored.  Values are used as written: backslashes and a trailing `=` are kept.  When a section is listed twice, its settings are merged into one project.  A section with no settings at all, only `[name]`, is a project without a path; `gg` reports "No path set" for it.
 
 The file is read with the [ini] library (with `--keep-case`).
 
@@ -49,7 +49,7 @@ Examples:
     remote=https://github.com/example/project.git
     path=project/
 
-The remote must not start with `-`, because git would read it as an option.  Git's `ext::` remote helper, which runs commands, is always turned off when `gg` clones a repository.
+The remote must not start with `-`, because git would read it as an option.  Git's `ext::` remote helper, which runs commands, is always turned off when `gg` clones or updates a repository or its submodules.
 
 
 ### `path`
@@ -60,7 +60,12 @@ The path is the destination directory where the repository should be checked out
 * Paths with a `..` part, such as `../project` or `a/../../b`.
 * Paths with a `.git` or `.gg` part in any upper or lower case, such as `project/.git/hooks` or `./.GG/x`.  The `.gg/` folder belongs to `gg`.
 * Paths that go through a symbolic link that already exists, such as `link/project` when `link` is a symbolic link.  It could point anywhere.
-* Paths that start with `-` or contain a backslash.
+* Paths that start with `-`, or contain a backslash, a colon or a control character.
+* Paths with a part that Windows reads as another name: only dots and spaces, such as `...`, and short names such as `git~1`.
+
+A project may be inside the folder of another project, in any order in the manifest: the outer one is always cloned and updated first.  Two projects can not have the same path; `gg` refuses both.
+
+If the folder exists and is empty, the project is cloned into it.  If it has files and is not a git repository, `gg` leaves it alone and counts it as failed.
 
 Examples:
 

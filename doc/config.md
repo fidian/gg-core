@@ -20,7 +20,9 @@ The following lists all of the config settings that are used by `gg`.
 
 Commands that operate across projects will see if this setting is set to a non-empty value. If it is, the pool of projects that get the operation are limited. If a project lists any tag that is in this list, that project is included in the operation.
 
-The list can be comma or space separated. Each tag must match exactly; it is case sensitive. The filter will match a project if any of the project's tags match against any filter tag.
+The list can be comma or space separated. Each tag must match exactly; it is case sensitive. The filter will match a project if any of the project's tags match against any filter tag. When no project matches, `gg` says so; that is not an error.
+
+`gg sync` and `gg pull` always update the manifest and gg-core (`.gg/manifest` and `.gg/gg-core`), so a filtered group still gets new projects. `gg status` and `gg run` leave these two out when there is a filter.
 
 Example Manifest (omitting the remote and path):
 
@@ -61,7 +63,7 @@ Examples:
 
 This controls how many `git` operations can execute simultaneously for commands like `sync` or `status`. If you have a lot of repositories, you might want to increase this number. gg passes it to the [parallel](https://github.com/bpm-rocks/parallel) library as `PARALLEL_JOBS`; setting `PARALLEL_JOBS` yourself has no effect.
 
-Example `~/.ggconfig` or `.gg/config` (settings are listed before any `[section]`; names are case sensitive, and when a setting is listed more than once the last one wins, so `.gg/config` overrides `~/.ggconfig`):
+Example `~/.ggconfig` or `.gg/config` (settings are listed before any `[section]` of the file; names are case sensitive, and when a setting is listed more than once the last one wins, so `.gg/config` overrides `~/.ggconfig`):
 
     parallel.jobs=10
     filter.tags=frontend,docs
