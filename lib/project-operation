@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Finds out if the user is in the middle of something in the repository in the
+# current folder. Commands that change the branch or commit stop then.
+#
+# Writes what it is, or nothing.
+projectOperation() {
+    local gitDir
+
+    gitDir=$(git rev-parse --git-dir) || return 1
+
+    if [[ -e "$gitDir/MERGE_HEAD" ]]; then
+        echo "merge"
+    elif [[ -e "$gitDir/rebase-apply/applying" ]]; then
+        echo "git am"
+    elif [[ -e "$gitDir/rebase-merge" || -e "$gitDir/rebase-apply" ]]; then
+        echo "rebase"
+    elif [[ -e "$gitDir/CHERRY_PICK_HEAD" ]]; then
+        echo "cherry-pick"
+    elif [[ -e "$gitDir/REVERT_HEAD" ]]; then
+        echo "revert"
+    elif [[ -e "$gitDir/sequencer" ]]; then
+        # Between two commits of the series.
+        echo "cherry-pick or revert"
+    fi
+}

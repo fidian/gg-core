@@ -45,11 +45,12 @@ cmdCheckout() {
 # Returns true for success. Returns true when the following soft errors
 # happen: the project has no path, the project isn't checked out, the
 # repository has no commits, or there was no branch specified and the default
-# is empty. Returns 1 when the path or the default branch is unsafe or the
-# folder is not a git repository. Returns git's return code when the
+# is empty. Returns 1 when the path or the default branch is unsafe, the
+# folder is not a git repository or something such as a merge is in progress.
+# Returns git's return code when the
 # repository does not have the branch.
 cmdCheckoutEach() {
-    local currentBranch currentRef branch path project
+    local currentBranch currentRef branch operation path project
 
     currentBranch=
     branch="$1"
@@ -103,6 +104,15 @@ cmdCheckoutEach() {
         if [[ "$currentRef" == "$branch" ]]; then
             status "Already on branch '$branch'"
         else
+            # git would switch in the middle of some of these.
+            operation=$(projectOperation) || return 1
+
+            if [[ -n "$operation" ]]; then
+                status "Not switching $project because a $operation is in progress. Finish or abort it first."
+
+                return 1
+            fi
+
             status "Switching from '$currentRef' to '$branch'"
 
             # Without "--", git would restore files when the name is a file

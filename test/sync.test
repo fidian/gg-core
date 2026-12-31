@@ -44,7 +44,7 @@ test_syncMergesWhenRebaseFails() {
     assertEquals master "$(cd alpha && git symbolic-ref --short HEAD)"
     assertMissing alpha/.git/rebase-merge
     # The merge was pushed.
-    assertContains "$(remoteLog alpha)" "Merge remote-tracking branch"
+    assertEquals "Merge remote-tracking branch 'origin/master'" "$(remoteLog alpha | head -n 1)"
     assertEquals "" "$(cd alpha && git status --porcelain)"
 }
 
@@ -95,6 +95,19 @@ test_syncPushesResolvedMerge() {
 
 # Bug: syncing in the middle of a merge lost the merge, so committing the
 # result undid the remote's changes.
+# A tag or branch with the short name of the remote branch is something else.
+test_syncMergesRemoteBranchNotTag() {
+    syncedGroup alpha
+    (cd alpha && git tag origin/master && git branch origin/master)
+    commitIn alpha file other
+    commitIn alpha file alpha
+    pushToRemote alpha file theirs
+    run gg sync
+    assertEquals 0 "$result" "$output"
+    assertEquals theirs "$(cat alpha/file)"
+    assertContains "$(remoteLog alpha)" "change file"
+}
+
 test_syncStopsDuringMerge() {
     syncedGroup alpha
     commitIn alpha file mine
@@ -109,7 +122,8 @@ test_syncStopsDuringMerge() {
     assertEquals both "$(cat alpha/file)"
 }
 
-# Starts something with a conflict and checks that sync leaves it as it is.
+# Starts something with a conflict and checks that sync and checkout leave it
+# as it is.
 #
 # $1 - Expected name.
 # $2 - File in .git that shows it is in progress.
@@ -128,11 +142,16 @@ checkSyncStopsDuring() {
     assertContains "$output" "A $name is in progress."
     assertExists "alpha/.git/$state"
     assertEquals "$before" "$(cd alpha && git status --porcelain && git rev-parse HEAD)"
+    run gg checkout third
+    assertEquals 1 "$result" "$output"
+    assertContains "$output" "*** Not switching alpha because a $name is in progress."
+    assertExists "alpha/.git/$state"
+    assertEquals "$before" "$(cd alpha && git status --porcelain && git rev-parse HEAD)"
 }
 
 test_syncStopsDuringOtherOperations() {
     syncedGroup alpha
-    (cd alpha && git checkout -q -b other)
+    (cd alpha && git branch third && git checkout -q -b other)
     commitIn alpha file other
     (cd alpha && git format-patch -q -1 -o "$T/patches" && git checkout -q master)
     commitIn alpha file mine
@@ -144,6 +163,23 @@ test_syncStopsDuringOtherOperations() {
     checkSyncStopsDuring "git am" rebase-apply git am "$T"/patches/*
     (cd alpha && git am --abort)
     checkSyncStopsDuring rebase rebase-merge git rebase -m other
+}
+
+# Bug: with a merge that was resolved but not committed, git switches the
+# branch and the merge ends up there.
+test_checkoutStopsDuringMerge() {
+    syncedGroup alpha
+    (cd alpha && git branch other)
+    commitIn alpha local mine
+    (cd alpha && git checkout -q other)
+    commitIn alpha more other
+    (cd alpha && git merge -q --no-commit master > /dev/null 2>&1)
+    assertExists alpha/.git/MERGE_HEAD
+    run gg checkout master
+    assertEquals 1 "$result" "$output"
+    assertContains "$output" "*** Not switching alpha because a merge is in progress."
+    assertExists alpha/.git/MERGE_HEAD
+    assertEquals refs/heads/other "$(cd alpha && git symbolic-ref HEAD)"
 }
 
 # Files with changes stop the rebase before it starts. Nothing is lost.
@@ -255,6 +291,29 @@ test_syncMissingUpstreamBranch() {
     run gg sync
     assertEquals 1 "$result" "$output"
     assertContains "$output" "Check out one of the remote's branches."
+}
+
+# Bug: sync said that the remote doesn't have a branch that it does have.
+test_syncBranchThatIsNotFetched() {
+    syncedGroup alpha
+    (
+        cd alpha &&
+            git push -q origin master:topic 2> /dev/null &&
+            git config remote.origin.fetch +refs/heads/master:refs/remotes/origin/master &&
+            git update-ref -d refs/remotes/origin/topic &&
+            git checkout -q -b topic &&
+            git config branch.topic.remote origin &&
+            git config branch.topic.merge refs/heads/topic
+    )
+    run gg sync
+    assertEquals 1 "$result" "$output"
+    assertContains "$output" "The branch 'topic' of the remote 'origin' is not fetched"
+    assertNotContains "$output" "was not found"
+    assertNotContains "$output" "git push"
+    # The command works as it is shown.
+    (cd alpha && eval "$(printf '%s\n' "$output" | sed -n 's/^To fetch it: *//p')")
+    run gg sync
+    assertEquals 0 "$result" "$output"
 }
 
 test_syncBranchThatTracksLocalBranch() {
@@ -418,6 +477,76 @@ test_syncWithSeparatePushRemote() {
     run gg sync
     assertEquals 0 "$result" "$output"
     assertNotContains "$output" "Everything up-to-date"
+    # Also after a conflict that the user resolved.
+    commitIn alpha file mine
+    pushToRemote alpha file theirs
+    run gg sync
+    assertEquals 1 "$result" "$output"
+    (cd alpha && echo both > file && git commit -q -am resolved)
+    run gg sync
+    assertEquals 0 "$result" "$output"
+    assertContains "$(remoteLog fork)" resolved
+    assertNotContains "$(remoteLog alpha)" resolved
+}
+
+# Submodules in submodules are checked and updated as well.
+test_syncUpdatesNestedSubmodules() {
+    git config --global protocol.file.allow always
+    makeRemote deep
+    makeRemote lib
+    (cd work-lib && git submodule --quiet add "$T/remotes/deep.git" deep && git commit -q -m deep && git push -q origin master 2> /dev/null)
+    makeRemote alpha
+    (cd work-alpha && git submodule --quiet add "$T/remotes/lib.git" lib && git commit -q -m lib && git push -q origin master 2> /dev/null)
+    setManifest "$(manifestEntry alpha)"
+    initGroup
+    run gg sync
+    assertEquals 0 "$result" "$output"
+    assertEquals deep "$(cat alpha/lib/deep/file)"
+    commitIn alpha/lib/deep work mine
+    run gg sync
+    assertEquals 1 "$result" "$output"
+    assertContains "$output" "commits that are not on any branch"
+    assertExists alpha/lib/deep/work
+}
+
+# Puts a script in front of git. "$*" has git's arguments.
+gitShim() {
+    mkdir -p "$T/bin"
+    printf '#!/bin/sh\n%s\nexec %s "$@"\n' "$1" "$(command -v git)" > "$T/bin/git"
+    chmod 755 "$T/bin/git"
+}
+
+# When the check of the submodules fails, they stay as they are.
+test_syncReportsFailedSubmoduleCheck() {
+    submoduleGroup
+    gg sync > /dev/null 2>&1
+    updateSubmoduleRemote two
+    gitShim 'case "$*" in *foreach*) exit 1;; esac'
+    PATH="$T/bin:$PATH" run gg sync
+    assertEquals 1 "$result" "$output"
+    assertEquals lib "$(cat "alpha/sub module/file")"
+    # Names come from the project.
+    gitShim "case \"\$*\" in *foreach*) printf 'x\\033[31m\\n'; exit 0;; esac"
+    PATH="$T/bin:$PATH" run gg sync
+    assertEquals 1 "$result" "$output"
+    assertContains "$output" "  x?[31m"
+    assertNotContains "$output" $'\033'
+}
+
+# The remote helpers are off in everything that can start another git.
+test_syncTurnsOffRemoteHelpers() {
+    local command
+
+    syncedGroup alpha
+    commitIn alpha file mine
+    pushToRemote alpha file theirs
+    gitShim "echo \"\$*\" >> '$T/calls'"
+    PATH="$T/bin:$PATH" run gg sync
+    assertEquals 1 "$result" "$output"
+
+    for command in "fetch" "merge --ff-only" "merge --ff origin/" "rebase refs/"; do
+        grep -q -e "^-c protocol.ext.allow=never -c protocol.fd.allow=never $command" "$T/calls" || fail "$command"
+    done
 }
 
 # The user's setting is for merges that they start themselves.

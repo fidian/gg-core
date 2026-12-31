@@ -11,6 +11,7 @@ EOF
 
 # Get a status of the project
 cmdStatus() {
+    commandTakesNothing status "$@" || return
     projectForEach cmdStatusEach
 }
 

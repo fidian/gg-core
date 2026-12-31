@@ -515,10 +515,10 @@ $(manifestEntry beta)"
     assertContains "$output" "*** alpha not checked out: alpha"
     echo mine > beta/file
 
-    for command in sync pull status checkout "run true"; do
+    for command in sync pull status "checkout master" "run true"; do
         # Word splitting is wanted for "run true".
         # shellcheck disable=SC2086
-        GG_FILTER_TAGS='' run gg $command master
+        GG_FILTER_TAGS='' run gg $command
         assertEquals 1 "$result" "$command: $output"
         assertContains "$output" "*** Skipping beta because it is not a git repository: beta"
     done
@@ -1191,4 +1191,56 @@ test_statusCountsCommitsForPushRemote() {
     pushToRemote alpha remote 1
     (cd alpha && git fetch -q origin)
     assertContains "$(gg status)"$'\n' "*** alpha: clean, 1 commit to push, 1 to pull"$'\n'
+}
+
+# Bug: "gg sync --help" synchronized and pushed.
+test_commandHelpAndExtraArguments() {
+    local command
+
+    syncedGroup alpha
+    commitIn alpha local mine
+
+    for command in sync pull status checkout help; do
+        for option in --help -h; do
+            run gg "$command" "$option"
+            assertEquals 0 "$result" "$output"
+            assertContains "$output" "   $command "
+            assertNotContains "$output" "***"
+        done
+    done
+
+    for command in sync pull status; do
+        run gg "$command" alpha
+        assertEquals 1 "$result" "$output"
+        assertEquals "*** \"gg $command\" does not take arguments: alpha" "$output"
+    done
+
+    assertEquals "first commit of alpha" "$(git --git-dir="$T/remotes/alpha.git" log --format=%s master)"
+    # These arguments are a command.
+    run gg run -h
+    assertNotContains "$output" "run COMMAND"
+}
+
+# Bug: "gg pull" failed for a project without commits.
+test_pullEmptyProject() {
+    git init -q --bare "$T/remotes/alpha.git"
+    setManifest "$(manifestEntry alpha)"
+    initGroup
+    gg pull > /dev/null 2>&1
+    run gg pull
+    assertEquals 0 "$result" "$output"
+    assertContains "$output" "The remote repository is empty."
+    git clone -q "$T/remotes/alpha.git" "$T/first" 2> /dev/null
+    commitIn "$T/first" file one
+    (cd "$T/first" && git push -q origin master 2> /dev/null)
+    run gg pull
+    assertEquals 0 "$result" "$output"
+    assertEquals one "$(cat alpha/file)"
+    # Not empty, only unreachable.
+    rm -rf alpha
+    gg pull > /dev/null 2>&1
+    (cd alpha && git checkout -q --orphan new && git update-ref -d refs/remotes/origin/master)
+    mv "$T/remotes/alpha.git" "$T/remotes/moved.git"
+    run gg pull
+    assertEquals 1 "$result" "$output"
 }

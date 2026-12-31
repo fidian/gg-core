@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Run a command, passing along the arguments.  When the command does not exist,
-# this will report an error.
+# this will report an error.  "--help" or "-h" as the first argument shows the
+# command's help.
 #
 # $1    - Command to run.
 # $2-$@ - Additional arguments are passed to the command.
@@ -25,6 +26,29 @@ EOF
         return 1
     fi
 
+    # The arguments of "run" are another command.
+    if [[ "$1" != run && ( "${2-}" == --help || "${2-}" == -h ) ]]; then
+        "${!command}Help"
+
+        return
+    fi
+
     shift
     "${!command}" "$@"
+}
+
+
+# For commands without arguments. Someone who adds a name or an option expects
+# something else than a run for every project.
+#
+# $1    - The command.
+# $2-$@ - Its arguments.
+#
+# Returns 1 and shows a message when there are arguments.
+commandTakesNothing() {
+    if [[ "$#" -gt 1 ]]; then
+        status "\"$programName $1\" does not take arguments: $2" >&2
+
+        return 1
+    fi
 }

@@ -15,6 +15,7 @@ EOF
 #
 # Returns the number of failed projects (at most 254).
 cmdSync() {
+    commandTakesNothing sync "$@" || return
     projectForEachToolsFirst cmdSyncEach
 }
 
@@ -61,7 +62,7 @@ cmdSyncSynchronize() {
         local upstream
 
         projectEnter "$1" "$2" || return 1
-        operation=$(cmdSyncOperation) || return 1
+        operation=$(projectOperation) || return 1
 
         if [[ -n "$operation" ]]; then
             echo "A $operation is in progress.  Finish or abort it, then sync again."
@@ -95,6 +96,10 @@ EOF
         head=$(git rev-parse -q --verify HEAD) || head=
         upstream=$(git rev-parse -q --verify --symbolic-full-name '@{upstream}' 2> /dev/null) || upstream=
 
+        if projectIsEmpty "$remote" "$head"; then
+            return 0
+        fi
+
         if [[ -z "$upstream" ]]; then
             cmdSyncNoUpstream "$branch" "$remote" "$head"
 
@@ -122,7 +127,7 @@ EOF
             if [[ "$remote" == . ]]; then
                 echo "This branch tracks the local branch '${upstream#refs/heads/}', so nothing is pushed."
             else
-                cmdSyncPush "$upstream" || result=1
+                cmdSyncPush || result=1
             fi
         fi
 
@@ -137,54 +142,30 @@ EOF
 }
 
 
-# Finds out if the user is in the middle of something in this repository.
-#
-# Writes what it is, or nothing.
-cmdSyncOperation() {
-    local gitDir
-
-    gitDir=$(git rev-parse --git-dir) || return 1
-
-    if [[ -e "$gitDir/MERGE_HEAD" ]]; then
-        echo "merge"
-    elif [[ -e "$gitDir/rebase-apply/applying" ]]; then
-        echo "git am"
-    elif [[ -e "$gitDir/rebase-merge" || -e "$gitDir/rebase-apply" ]]; then
-        echo "rebase"
-    elif [[ -e "$gitDir/CHERRY_PICK_HEAD" ]]; then
-        echo "cherry-pick"
-    elif [[ -e "$gitDir/REVERT_HEAD" ]]; then
-        echo "revert"
-    elif [[ -e "$gitDir/sequencer" ]]; then
-        # Between two commits of the series.
-        echo "cherry-pick or revert"
-    fi
-}
-
-
 # Explains why the current branch can not be compared with its remote.
 #
 # $1 - Current branch.
 # $2 - Name of the remote.
 # $3 - Current commit, or empty when there is none.
 #
-# Returns 0 when both sides are empty, 1 otherwise.
+# Returns 1.
 cmdSyncNoUpstream() {
     local remoteBranch
-
-    if [[ -z "$3" && -z "$(git for-each-ref --count=1 "refs/remotes/$2/")" ]]; then
-        echo "Nothing to synchronize yet.  The remote repository is empty."
-
-        return 0
-    fi
 
     remoteBranch=$(git config "branch.$1.merge") || remoteBranch=
     remoteBranch=${remoteBranch#refs/heads/}
 
     if [[ "$2" == . ]]; then
         echo "This branch tracks the local branch '$remoteBranch', which does not exist."
+    elif [[ -n "$remoteBranch" && -n "$3" && -z "$(git for-each-ref --format='%(upstream)' "refs/heads/$1")" ]] &&
+        git config "remote.$2.url" > /dev/null; then
+        # Such as after "git clone --single-branch". It may well exist.
+        echo "The branch '$remoteBranch' of the remote '$2' is not fetched, because the fetch settings leave it out."
+        safeText "To fetch it:  git remote set-branches --add $(printf '%q %q' "$2" "$remoteBranch")"
+
+        return 1
     else
-        echo "The branch '$remoteBranch' was not found on the remote '$2'."
+        safeText "The branch '$remoteBranch' was not found on the remote '$(remoteWithoutSecrets "$2")'."
     fi
 
     if [[ -n "$3" ]]; then
@@ -206,6 +187,8 @@ cmdSyncNoUpstream() {
 # Returns 0 on success.  When there are merge conflicts, they stay for the
 # user to resolve and this returns 2.  Returns 1 for other problems.
 cmdSyncCombine() {
+    local upstream
+
     if [[ -n "$(git rev-list -n 1 --merges "$1..HEAD" --)" ]]; then
         echo "Found local merge commits.  Merging, because a rebase would remove them."
     else
@@ -216,15 +199,19 @@ cmdSyncCombine() {
         echo "Rebase failed.  Falling back to a standard merge."
 
         # The rebase may have stopped before it started, such as when files
-        # have changes.  There was none before (see cmdSyncOperation), so one
+        # have changes.  There was none before (see projectOperation), so one
         # that is in progress now is from the line above.
-        if [[ -n "$(cmdSyncOperation)" ]]; then
+        if [[ -n "$(projectOperation)" ]]; then
             git rebase --abort || return 1
         fi
     fi
 
+    # git writes the name in the commit message, so use the short one, such as
+    # "origin/master". git makes it longer when a tag or branch has that name.
+    upstream=$(git rev-parse --abbrev-ref '@{upstream}') || return 1
+
     # "--ff" overrides a merge.ff setting that only allows fast forwards.
-    if projectGit merge --ff "$1"; then
+    if projectGit merge --ff "$upstream"; then
         return 0
     fi
 
@@ -247,18 +234,13 @@ cmdSyncCombine() {
 # Attempts to be intelligent about this and will only push if there are
 # commits locally that do not exist in the remote.
 #
-# $1 - The upstream branch, as a full reference name.
-#
 # Returns git's return code, or 0 when there is nothing to push.
 cmdSyncPush() {
     local commits
 
-    # '@{push}' is where "git push" would push to.  It fails with an old git
-    # or when that branch does not exist yet; then use the upstream branch.
-    commits=$(git rev-list -n 1 '@{push}..HEAD' -- 2> /dev/null) ||
-        commits=$(git rev-list -n 1 "$1..HEAD" --) || return
+    commits=$(projectCountPush) || return
 
-    if [[ -n "$commits" ]]; then
+    if [[ "$commits" -gt 0 ]]; then
         projectGit push
     fi
 }

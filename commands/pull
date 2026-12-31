@@ -13,6 +13,7 @@ EOF
 #
 # Returns the number of failed projects (at most 254).
 cmdPull() {
+    commandTakesNothing pull "$@" || return
     projectForEachToolsFirst cmdPullEach
 }
 
@@ -36,7 +37,21 @@ cmdPullEach() {
 
     status "Pulling $1"
     (
+        local branch remote
+
         projectEnter "$1" "$path" || return 1
+
+        # "git pull" fails when there is no commit anywhere.
+        if ! git rev-parse -q --verify HEAD > /dev/null; then
+            branch=$(git symbolic-ref -q HEAD) || return 1
+            remote=$(git config "branch.${branch#refs/heads/}.remote") || remote=origin
+            projectGit fetch || return
+
+            if projectIsEmpty "$remote" ""; then
+                return 0
+            fi
+        fi
+
         projectGit pull
     )
 }
