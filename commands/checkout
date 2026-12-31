@@ -43,9 +43,9 @@ cmdCheckout() {
 # $2 - Project identifier.
 #
 # Returns true for success. Returns true when the following soft errors
-# happen: the project has no path, the project isn't checked out, the
-# repository has no commits, or there was no branch specified and the default
-# is empty. Returns 1 when the path or the default branch is unsafe, the
+# happen: the project has no path, the project isn't checked out, it only names
+# a folder (see projectIsOnlyFolder), the repository has no commits, or there
+# was no branch specified and the default is empty. Returns 1 when the path or the default branch is unsafe, the
 # folder is not a git repository or something such as a merge is in progress.
 # Returns git's return code when the repository does not have the branch.
 cmdCheckoutEach() {
@@ -74,6 +74,12 @@ cmdCheckoutEach() {
 
     if [[ -z "$path" ]]; then
         status "No path set for $project"
+
+        return 0
+    fi
+
+    if projectIsOnlyFolder "$project" "$path"; then
+        status "No remote set for $project"
 
         return 0
     fi

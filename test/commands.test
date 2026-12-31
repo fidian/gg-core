@@ -1122,6 +1122,36 @@ test_syncCompletesFasterCloneOfOtherGg() {
     assertEquals "" "$(cd alpha && git status --porcelain)"
 }
 
+# A project without a remote names a folder, which may be missing. A file is
+# not one.
+test_projectWithoutRemoteIsMissingOrFile() {
+    setManifest "[folder]
+path=place"
+    initGroup
+    run gg status
+    assertEquals 0 "$result" "$output"
+    assertContains "$output" "*** folder: Not checked out."
+    assertNotContains "$output" "No remote set"
+    mkdir place
+    run gg status
+    assertEquals 0 "$result" "$output"
+    assertContains "$output" "*** folder: No remote set."
+    assertNotContains "$output" "Not checked out"
+    rmdir place
+    echo x > place
+
+    for command in status sync pull "checkout master" "run true"; do
+        # Word splitting is wanted.
+        # shellcheck disable=SC2086
+        run gg $command
+        assertEquals 1 "$result" "$command: $output"
+        assertContains "$output" "because there is a file in place of its folder: place"
+        assertNotContains "$output" "No remote set"
+    done
+
+    assertEquals x "$(cat place)"
+}
+
 # Bug: with a full disk, gg said that files were added at the same time, and
 # the next sync did not notice that others were missing.
 test_syncReportsFilesThatCannotBeWritten() {
@@ -1250,6 +1280,27 @@ path=o/a/b"
     run gg status
     assertEquals 0 "$result" "$output"
     assertContains "$output" "*** folder: No remote set."
+
+    for command in "checkout master" "run touch ran"; do
+        # Word splitting is wanted.
+        # shellcheck disable=SC2086
+        run gg $command
+        assertEquals 0 "$result" "$output"
+        assertContains "$output" "*** No remote set for folder"
+    done
+
+    assertMissing ran
+    assertMissing o/a/ran
+    assertExists o/a/b/ran
+    # With a remote, it should be a repository.
+    printf '[folder]\nremote=x\npath=o/a\n' > .gg/manifest/manifest.ini
+
+    for command in "checkout master" "run true" sync status; do
+        # shellcheck disable=SC2086
+        run gg $command
+        assertEquals 1 "$result" "$command: $output"
+        assertContains "$output" "*** Skipping folder because it is not a git repository: o/a"
+    done
 }
 
 # A link would lead the clone to a folder outside of the group.

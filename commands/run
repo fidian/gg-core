@@ -28,12 +28,14 @@ cmdRun() {
     # Every argument is quoted, so the eval only defines the function.
     # "command" skips the functions of gg, such as "status".
     printf -v quoted "%q " "$@"
-    eval "cmdRunEach() { cmdRunEachSetup \"\$1\" && command -- $quoted; }"
+    eval "cmdRunEach() { local skip=false; cmdRunEachSetup \"\$1\" || return; \$skip || command -- $quoted; }"
     projectForEach cmdRunEach
 }
 
 
-# Changes to the project's folder for cmdRunEach.
+# Changes to the project's folder for cmdRunEach. Sets its variable "skip" to
+# "true" for a project that only names a folder. It has no repository to run the
+# command in, and that is not a failure.
 #
 # $1 - Project identifier.
 #
@@ -48,6 +50,14 @@ cmdRunEachSetup() {
         status "No path set for $1"
 
         return 1
+    fi
+
+    if projectIsOnlyFolder "$1" "$path"; then
+        status "No remote set for $1"
+        # shellcheck disable=SC2034
+        skip=true
+
+        return 0
     fi
 
     if projectIsMissing "$path"; then
