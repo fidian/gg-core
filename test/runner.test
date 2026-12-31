@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Tests share variables through the helpers ($T, $output, $result) and
+# define functions that gg-core calls by name.
+# Single-quoted scripts for "sh -c" and "bash -c" are intended (SC2016).
+# shellcheck disable=SC2016,SC2034,SC2154,SC2317,SC2329
+# Tests for test/run itself, which is the same file in gg and gg-core.
+
+test_runnerPassesGoodTests() {
+    echo 'test_good() { assertEquals 1 1; }' > good.test
+    run bash "$TEST_DIR/run" good.test
+    assertEquals 0 "$result" "$output"
+    assertContains "$output" "1 passed, 0 failed"
+}
+
+# Bug: a misspelled assertion was only an error message in a passing test.
+test_runnerFailsForUnknownCommands() {
+    printf '%s\n' 'test_typo() { assertEqualz 1 2; true; }' \
+        'test_subshell() { (assertEqualz 1 2; true); true; }' \
+        'test_good() { true; }' > typo.test
+    run bash "$TEST_DIR/run" typo.test
+    assertEquals 1 "$result" "$output"
+    assertContains "$output" "1 passed, 2 failed"
+    assertContains "$output" "not ok - typo.test test_typo"
+}
+
+# Bug: a missing or empty test file counted as success.
+test_runnerFailsWithoutTests() {
+    echo '# nothing' > empty.test
+    run bash "$TEST_DIR/run" empty.test
+    assertEquals 1 "$result" "$output"
+    assertContains "$output" "empty.test has no tests"
+    run bash "$TEST_DIR/run" missing.test
+    assertEquals 1 "$result" "$output"
+    mkdir -p project/test
+    cp "$TEST_DIR/run" project/test/
+    GG_CORE_DIR=$GG_CORE_DIR run bash project/test/run
+    assertEquals 1 "$result" "$output"
+}
