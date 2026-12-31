@@ -376,3 +376,70 @@ test_syncBlocksExtInSubmodulesAndFetch() {
     gg pull > /dev/null 2>&1
     assertMissing "$T/pwned-fetch"
 }
+
+# Changes in other files do not stop a fast forward.
+test_syncFastForwardsWithLocalChanges() {
+    syncedGroup alpha
+    pushToRemote alpha remote theirs
+    echo work > alpha/file
+    run gg sync
+    assertEquals 0 "$result" "$output"
+    assertNotContains "$output" "Rebase failed"
+    assertEquals theirs "$(cat alpha/remote)"
+    assertEquals work "$(cat alpha/file)"
+}
+
+# Between two commits of a series there is no CHERRY_PICK_HEAD.
+test_syncStopsDuringCherryPickSeries() {
+    syncedGroup alpha
+    (cd alpha && git checkout -q -b other)
+    commitIn alpha file other
+    commitIn alpha file2 other
+    (cd alpha && git checkout -q master)
+    commitIn alpha file mine
+    (cd alpha && git cherry-pick other~2..other > /dev/null 2>&1; echo both > file && git add file && git commit -q -m both)
+    assertMissing alpha/.git/CHERRY_PICK_HEAD
+    run gg sync
+    assertEquals 1 "$result" "$output"
+    assertContains "$output" "A cherry-pick or revert is in progress."
+}
+
+# Fetching from one remote and pushing to another, such as a fork.
+test_syncWithSeparatePushRemote() {
+    syncedGroup alpha
+    git clone -q --bare "$T/remotes/alpha.git" "$T/remotes/fork.git"
+    (cd alpha && git remote add fork "$T/remotes/fork.git" && git config remote.pushDefault fork && git config push.default current && git fetch -q fork)
+    commitIn alpha local mine
+    run gg sync
+    assertEquals 0 "$result" "$output"
+    assertContains "$(remoteLog fork)" "change local locally"
+    assertNotContains "$(remoteLog alpha)" "change local locally"
+    # The fork has everything now.
+    run gg sync
+    assertEquals 0 "$result" "$output"
+    assertNotContains "$output" "Everything up-to-date"
+}
+
+# The user's setting is for merges that they start themselves.
+test_syncMergesWithFastForwardOnlySetting() {
+    syncedGroup alpha
+    git config --global merge.ff only
+    commitIn alpha file other
+    commitIn alpha file alpha
+    commitIn alpha local mine
+    pushToRemote alpha file theirs
+    run gg sync
+    assertEquals 0 "$result" "$output"
+    assertEquals theirs "$(cat alpha/file)"
+}
+
+# The project remembers a commit that it asks for, so sync may continue.
+test_syncAcceptsSubmoduleAtWantedCommit() {
+    submoduleGroup
+    gg sync > /dev/null 2>&1
+    commitIn "alpha/sub module" work mine
+    (cd alpha && git commit -q -am "use my commit")
+    run gg sync
+    assertEquals 0 "$result" "$output"
+    assertExists "alpha/sub module/work"
+}

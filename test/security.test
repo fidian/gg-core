@@ -198,8 +198,15 @@ path=evil"
 # The settings also protect repositories that exist already.
 test_projectGitTurnsOffRemoteHelpers() {
     loadCoreLibraries
+
+    if ! git -c protocol.ext.allow=never ls-remote ext::false 2>&1 | grep -q "not allowed"; then
+        echo "SKIP: git before 2.12 does not have these settings"
+
+        return 0
+    fi
+
     git config --global protocol.allow always
-    run projectGit clone fd::9 x
+    run projectGit clone fd::9 x 9< /dev/null
     assertContains "$output" "transport 'fd' not allowed"
     run projectGit clone ext::false x
     assertContains "$output" "transport 'ext' not allowed"
@@ -295,8 +302,10 @@ test_linkAppearsAfterPathWasRead() {
     manifestParse "$(manifestEntry alpha link/alpha)"
     mkdir outside
     ln -s outside link
+    metaDir=$T/.gg
     run projectClone alpha link/alpha
     assertEquals 1 "$result" "$output"
+    assertContains "$output" "Refusing unsafe path for alpha"
     assertMissing outside/alpha
     git clone -q "$T/remotes/alpha.git" outside/alpha 2> /dev/null
     run projectEnter alpha link/alpha
