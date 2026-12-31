@@ -113,7 +113,7 @@ projectForEach() {
 #
 # shellcheck disable=SC2034
 projectForEachNesting() {
-    local around depth i j k line lines open openIndex path project selected
+    local around depth line lines manifestIndex nameIndex open openIndex outer path project selected
 
     levels=()
     parents=()
@@ -121,24 +121,24 @@ projectForEachNesting() {
     sameAs=()
     selected=()
     lines=
-    i=0
-    j=0
+    nameIndex=0
+    manifestIndex=0
 
     for project in "${gg_manifest[@]}"; do
         # "names" has some of these projects, in the same order. "selected"
         # has their places in it, and is empty for the others.
-        selected[j]=
+        selected[manifestIndex]=
 
-        if [[ "$i" -lt "${#names[@]}" && "${names[i]}" == "$project" ]]; then
-            selected[j]=$i
-            levels[i]=0
-            parents[i]=
-            parentsFiltered[i]=false
-            sameAs[i]=
-            i=$((i + 1))
+        if [[ "$nameIndex" -lt "${#names[@]}" && "${names[nameIndex]}" == "$project" ]]; then
+            selected[manifestIndex]=$nameIndex
+            levels[nameIndex]=0
+            parents[nameIndex]=
+            parentsFiltered[nameIndex]=false
+            sameAs[nameIndex]=
+            nameIndex=$((nameIndex + 1))
         fi
 
-        j=$((j + 1))
+        manifestIndex=$((manifestIndex + 1))
 
         # Nothing is inside gg's own repositories.
         if projectIsTool "$project" || [[ "${projectForEachSet-all}" == tools ]]; then
@@ -149,7 +149,7 @@ projectForEachNesting() {
 
         # The project's own job reports a missing or unsafe path.
         if [[ -n "$path" && "$path" != *[[:cntrl:]]* ]]; then
-            lines="$lines$path"$'\t'"$((j - 1))"$'\n'
+            lines="$lines$path"$'\t'"$((manifestIndex - 1))"$'\n'
         fi
     done
 
@@ -162,8 +162,8 @@ projectForEachNesting() {
 
     while IFS= read -r line; do
         [[ -n "$line" ]] || continue
-        j=${line##*$'\t'}
-        i=${selected[j]}
+        manifestIndex=${line##*$'\t'}
+        nameIndex=${selected[manifestIndex]}
         path=${line%$'\t'*}
 
         while [[ "$depth" -gt 0 && "$path" != "${open[depth - 1]}"* ]]; do
@@ -173,12 +173,12 @@ projectForEachNesting() {
         if [[ "$depth" -gt 0 && "$path" == "${open[depth - 1]}" ]]; then
             around=${selected[${openIndex[depth - 1]}]}
 
-            if [[ -z "$i" ]]; then
+            if [[ -z "$nameIndex" ]]; then
                 continue
             elif [[ -n "$around" ]]; then
-                levels[i]=${levels[around]}
-                sameAs[i]=${names[around]}
-                sameAs[around]=${names[i]}
+                levels[nameIndex]=${levels[around]}
+                sameAs[nameIndex]=${names[around]}
+                sameAs[around]=${names[nameIndex]}
                 continue
             fi
 
@@ -186,23 +186,23 @@ projectForEachNesting() {
             depth=$((depth - 1))
         fi
 
-        if [[ -n "$i" ]]; then
-            levels[i]=$depth
-            k=$depth
+        if [[ -n "$nameIndex" ]]; then
+            levels[nameIndex]=$depth
+            outer=$depth
 
-            while [[ "$k" -gt 0 && -z "${parents[i]}" ]]; do
-                k=$((k - 1))
-                around=${openIndex[k]}
+            while [[ "$outer" -gt 0 && -z "${parents[nameIndex]}" ]]; do
+                outer=$((outer - 1))
+                around=${openIndex[outer]}
 
-                if [[ -n "$(getProjectConfig "${gg_manifest[around]}" remote)" ]] || ! projectIsMissing "${open[k]}"; then
-                    parents[i]=${open[k]}
-                    [[ -n "${selected[around]}" ]] || parentsFiltered[i]=true
+                if [[ -n "$(getProjectConfig "${gg_manifest[around]}" remote)" ]] || ! projectIsMissing "${open[outer]}"; then
+                    parents[nameIndex]=${open[outer]}
+                    [[ -n "${selected[around]}" ]] || parentsFiltered[nameIndex]=true
                 fi
             done
         fi
 
         open[depth]=$path
-        openIndex[depth]=$j
+        openIndex[depth]=$manifestIndex
         depth=$((depth + 1))
     done <<< "$(printf '%s' "$lines" | LC_ALL=C sort)"
 }
