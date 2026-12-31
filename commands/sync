@@ -259,13 +259,15 @@ cmdSyncCheckSubmodules() {
     [[ -f .gitmodules ]] || return 0
 
     # git runs this with sh in each submodule.  $sha1 is the wanted commit.
+    # The parentheses are for git before 2.19: there, "exit" would also skip
+    # the submodules inside this one.
     # shellcheck disable=SC2016
-    lost=$(git submodule --quiet foreach --recursive '
+    lost=$(git submodule --quiet foreach --recursive '(
         head=$(git rev-parse -q --verify HEAD) || exit 0
         [ "$head" != "$sha1" ] || exit 0
         [ -z "$(git rev-list -n 1 HEAD --not --branches --tags --remotes)" ] ||
             echo "${displaypath:-$name}"
-    ') || return 1
+    )') || return 1
 
     if [[ -n "$lost" ]]; then
         echo "Not updating submodules.  These have commits that are not on any branch:"
