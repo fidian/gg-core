@@ -403,6 +403,10 @@ test_statusReplacesControlCharacters() {
     loadCoreLibraries
     assertEquals "*** a?[2J b?" "$(status $'a\033[2J' $'b\n')"
     assertEquals "*** ünï" "$(status ünï)"
+    # U+009B is the same as ESC and "[" for some terminals.
+    text=$'a\302\233b \303\202 \302\251 \342\202\254 \343\201\202'
+    assertEquals $'a?b \303\202 \302\251 \342\202\254 \343\201\202' "$(LC_ALL=C safeText "$text")"
+    assertEquals $'a?b \303\202 \302\251 \342\202\254 \343\201\202' "$(safeText "$text")"
 }
 
 test_projectIsMissing() {
@@ -514,6 +518,15 @@ test_remoteIsSame() {
     remoteIsSame https://h/a http://h/a && fail "other protocol"
     remoteIsSame git@h:a other@h:a && fail "other ssh user"
     remoteIsSame / /tmp && fail "other folder"
+    remoteIsSame https://h/a https://h/a.git/ || fail ".git at the end"
+    remoteIsSame HTTPS://H.Example/a https://h.example/a || fail "case of the host"
+    remoteIsSame https://h/A https://h/a && fail "case of the path"
+    remoteIsSame Me@H:a me@h:a && fail "case of the user"
+    remoteIsSame git@h:x/y.git ssh://git@H/x/y || fail "short form"
+    remoteIsSame git@h:x ssh://h/x && fail "without the ssh user"
+    remoteIsSame git@h:/x git@h:x || fail "slash after the colon"
+    remoteIsSame foo::https://a@h/x foo::https://b@h/x && fail "remote helper"
+    remoteIsSame h/a.git h/a || fail "path"
     mkdir real
     ln -s real link
     remoteIsSame "$T/real" "$T/link" || fail "same folder"
@@ -528,7 +541,14 @@ test_remoteWithoutSecrets() {
     assertEquals "ssh://HIDDEN@h/a" "$(remoteWithoutSecrets ssh://me:secret@h/a)"
     assertEquals "https://h/a?HIDDEN" "$(remoteWithoutSecrets "https://h/a?token=secret")"
 
-    for address in https://h/@scope/a ssh://git@h/a git@h:a /srv/a@b ../a; do
+    assertEquals "https://HIDDEN@h/a" "$(remoteWithoutSecrets https://me:se/cr@et@h/a manifest)"
+    assertEquals "HTTPS://HIDDEN@h/a" "$(remoteWithoutSecrets HTTPS://token@h/a)"
+    assertEquals "https://h/a#HIDDEN" "$(remoteWithoutSecrets "https://h/a#secret?x")"
+    assertEquals "a::b::https://HIDDEN@h/a" "$(remoteWithoutSecrets "a::b::https://token@h/a")"
+    assertEquals "a::HIDDEN@h:a" "$(remoteWithoutSecrets "a::me:secret@h:a")"
+    assertEquals "https://token@h/a" "$(remoteWithoutSecrets https://token@h/a manifest)"
+
+    for address in ssh://git@h/a git@h:a /srv/a@b:c@d ../a a::b https://h:80/a; do
         assertEquals "$address" "$(remoteWithoutSecrets "$address")"
     done
 }

@@ -11,3 +11,32 @@
 projectGit() {
     git -c protocol.ext.allow=never -c protocol.fd.allow=never "$@"
 }
+
+
+# Counts the commits that "git push" would push, in the current folder. This
+# does not use the network.
+#
+# "@{push}" is where "git push" would push to, which can be another remote than
+# the one of the upstream branch. It fails with an old git or when that branch
+# does not exist yet; then this uses the upstream branch.
+#
+# Writes the number. Returns git's return code when there is no upstream.
+projectCountPush() {
+    git rev-list --count '@{push}..HEAD' -- 2> /dev/null ||
+        git rev-list --count '@{upstream}..HEAD' --
+}
+
+
+# Determines if the project in the current folder and its remote are both
+# empty, so there is nothing to update yet. Shows a message then. Use it after
+# a fetch.
+#
+# $1 - Name of the remote.
+# $2 - Current commit, or empty when there is none.
+#
+# Returns 0 when both are empty, 1 otherwise.
+projectIsEmpty() {
+    [[ -z "$2" && -z "$(git for-each-ref --count=1 "refs/remotes/$1/")" ]] || return 1
+
+    echo "Nothing to synchronize yet.  The remote repository is empty."
+}

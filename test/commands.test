@@ -1094,6 +1094,7 @@ path=alpha"
     assertEquals 0 "$result" "$output"
     assertContains "$output" "The remote is '$T/remotes/alpha.git' instead of '$T/remotes/it's new.git'"
     assertContains "$output" "git -C $PWD/alpha remote set-url origin "
+    assertNotContains "$output" "HIDDEN"
     # The command works as it is shown.
     eval "$(printf '%s\n' "$output" | sed -n 's/^To change it: *//p')"
     run gg status
@@ -1111,8 +1112,83 @@ path=alpha"
     assertNotContains "$(gg status 2>&1)" "The remote is"
     (cd alpha && git remote set-url origin "$T/work-alpha/../remotes/alpha.git/")
     assertNotContains "$(gg status 2>&1)" "The remote is"
-    (cd alpha && git remote rename origin upstream)
+    # With a fork, another remote has the project's address.
+    (cd alpha && git remote rename origin upstream && git remote add origin https://h.invalid/fork)
     run gg status
     assertEquals 0 "$result" "$output"
     assertNotContains "$output" "The remote is"
+    (cd alpha && git remote remove upstream)
+    assertContains "$(gg status 2>&1)" "The remote is 'https://h.invalid/fork' instead of"
+    (cd alpha && git remote remove origin)
+    run gg status
+    assertEquals 0 "$result" "$output"
+    assertNotContains "$output" "The remote is"
+}
+
+# Sets the address of alpha in the manifest and in the checkout and runs "gg
+# status".
+#
+# $1 - Address in the manifest.
+# $2 - Address in the checkout.
+statusWithRemotes() {
+    printf '[alpha]\nremote=%s\npath=alpha\n' "$1" > .gg/manifest/manifest.ini
+    (cd alpha && git remote set-url origin "$2")
+    run gg status
+    assertEquals 0 "$result" "$output"
+}
+
+# Bug: the command to change the remote had "HIDDEN" in it, and some secrets
+# were shown.
+test_statusHidesSecretsInRemotes() {
+    local address
+
+    syncedGroup alpha
+
+    for address in HTTPS://S3CRET@h/x "https://h/x#S3CRET" https://me:S3/CRET@h/x \
+        "https://h?a=S3CRET" foo::https://S3CRET@h/x https://S3CRET@h/x; do
+        statusWithRemotes https://h/new "$address"
+        assertContains "$output" "HIDDEN"
+        assertContains "$output" "instead of 'https://h/new'"
+        assertContains "$output" "To change it, set the remote 'origin' to the address in the manifest."
+        assertNotContains "$output" CRET
+        assertNotContains "$output" "set-url"
+    done
+
+    statusWithRemotes https://me:S3CRET@h/new https://h/old
+    assertContains "$output" "instead of 'https://HIDDEN@h/new'"
+    assertNotContains "$output" CRET
+    assertNotContains "$output" "set-url"
+    # A user name in the manifest is for everyone.
+    statusWithRemotes https://bob@h/new https://h/old
+    assertContains "$output" "remote set-url origin https://bob@h/new"
+    assertNotContains "$output" HIDDEN
+
+    # The manifest's address is also shown when it is refused.
+    for address in "ext::sh -c x" --upload-pack=x FD::3; do
+        statusWithRemotes "$address" https://h/old
+        assertContains "$output" "The remote in the manifest is unsafe: $address"
+        assertNotContains "$output" "set-url"
+    done
+
+    rm -rf alpha
+    printf '[alpha]\nremote=ext::https://me:S3CRET@h/x\npath=alpha\n' > .gg/manifest/manifest.ini
+    run gg sync
+    assertContains "$output" "*** Refusing unsafe remote for alpha: ext::https://HIDDEN@h/x"
+    assertNotContains "$output" CRET
+}
+
+# Bug: with a fork to push to, the numbers were for the wrong branch.
+test_statusCountsCommitsForPushRemote() {
+    syncedGroup alpha
+    git clone -q --bare "$T/remotes/alpha.git" "$T/remotes/fork.git"
+    (cd alpha && git remote add fork "$T/remotes/fork.git" && git config remote.pushDefault fork && git config push.default current)
+    commitIn alpha one 1
+    # The fork's branch is not known yet.
+    assertContains "$(gg status)"$'\n' "*** alpha: clean, 1 commit to push"$'\n'
+    (cd alpha && git push -q fork 2> /dev/null)
+    assertContains "$(gg status)"$'\n' "*** alpha: clean"$'\n'
+    commitIn alpha two 2
+    pushToRemote alpha remote 1
+    (cd alpha && git fetch -q origin)
+    assertContains "$(gg status)"$'\n' "*** alpha: clean, 1 commit to push, 1 to pull"$'\n'
 }

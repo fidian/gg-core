@@ -14,10 +14,15 @@ status() {
 
 # Writes a line of text. Names, paths and branches come from the manifest, so
 # control characters, which could change what the terminal shows, are replaced.
+# These are the ASCII ones and U+0080 to U+009F in UTF-8. Bytes are compared, so
+# the result is the same in every locale.
 #
 # $1 - The text.
 #
 # Returns nothing.
 safeText() {
-    printf '%s\n' "${1//[[:cntrl:]]/?}"
+    local LC_ALL=C text
+
+    text=${1//[[:cntrl:]]/?}
+    printf '%s\n' "${text//$'\302'[$'\200'-$'\237']/?}"
 }

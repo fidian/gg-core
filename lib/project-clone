@@ -4,11 +4,10 @@
 # The remote and branch come from the manifest, so they are checked before
 # they are given to git:
 #
-# * A remote or branch starting with "-" is refused because git would read it
-#   as an option (such as "--upload-pack=COMMAND" or "--config=...").
+# * Remotes are checked with remoteIsSafe.
+# * A branch starting with "-" is refused because git would read it as an
+#   option.
 # * "--" separates options from the remote and path.
-# * "ext::" remotes, which run commands, and "fd::" remotes are refused.
-#   projectGit turns them off too, but only git 2.12 and newer can do that.
 #
 # projectForEach sets projectParentPath when this project goes inside another
 # project's folder. Without the parent, cloning this one would create its
@@ -25,13 +24,11 @@ projectClone() {
     branch="$(getProjectConfig "$1" branch)"
     remote="$(getProjectConfig "$1" remote)"
 
-    case "$remote" in
-        -* | [eE][xX][tT]::* | [fF][dD]::*)
-            status "Refusing unsafe remote for $1: $remote"
+    if ! remoteIsSafe "$remote"; then
+        status "Refusing unsafe remote for $1: $(remoteWithoutSecrets "$remote" manifest)"
 
-            return 1
-            ;;
-    esac
+        return 1
+    fi
 
     if ! projectBranchIsSafe "$branch"; then
         status "Refusing unsafe branch for $1: $branch"

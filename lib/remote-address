@@ -1,4 +1,19 @@
 #!/usr/bin/env bash
+# Determines if a remote from the manifest can be given to git.
+#
+# * An address starting with "-" would be read as an option, such as
+#   "--upload-pack=COMMAND".
+# * "ext::" remotes run commands. "fd::" remotes are not useful in a manifest.
+#   projectGit turns them off too, but only git 2.12 and newer can do that.
+#
+# $1 - Address of the remote.
+#
+# Returns 0 when safe or empty, 1 otherwise.
+remoteIsSafe() {
+    [[ "$1" != -* && "$1" != [eE][xX][tT]::* && "$1" != [fF][dD]::* ]]
+}
+
+
 # Determines if a remote is a path on this computer. A URL has "://" or, like
 # git@example.com:project.git, a colon before the first slash.
 #
@@ -10,36 +25,15 @@ remoteIsLocal() {
 }
 
 
-# Compares the addresses of two remotes. Slashes at the end and the user name
-# and password in web addresses make no difference: a user may have their own
-# in the checkout.
+# Compares the addresses of two remotes, without the differences that
+# remoteSimplify removes.
 #
 # $1 - Address of the remote.
 # $2 - Another address.
 #
 # Returns 0 when both are the same.
 remoteIsSame() {
-    local address addresses host scheme
-
-    addresses=()
-
-    for address in "$1" "$2"; do
-        if [[ "$address" == http://* || "$address" == https://* ]]; then
-            scheme=${address%%://*}
-            address=${address#*://}
-
-            host=${address%%/*}
-            address=$scheme://${host##*@}${address#"$host"}
-        fi
-
-        while [[ "$address" == *?/ ]]; do
-            address=${address%/}
-        done
-
-        addresses[${#addresses[@]}]=$address
-    done
-
-    if [[ "${addresses[0]}" == "${addresses[1]}" ]]; then
+    if [[ "$(remoteSimplify "$1")" == "$(remoteSimplify "$2")" ]]; then
         return 0
     fi
 
@@ -48,33 +42,98 @@ remoteIsSame() {
 }
 
 
-# Writes the address of a remote with "HIDDEN" in place of a password or
-# token, to show it.
+# Writes an address in a form for comparing. The usual ways to write the same
+# address give the same result:
+#
+# * With and without ".git" or slashes at the end.
+# * The name of the host in uppercase or lowercase.
+# * git@example.com:project and ssh://git@example.com/project.
+# * With and without a user name and password in web addresses. Users may have
+#   their own in the checkout.
 #
 # $1 - Address of the remote.
-remoteWithoutSecrets() {
-    local address host scheme user
+remoteSimplify() {
+    local address host path scheme
 
     address=$1
 
-    if [[ "$address" == *://* ]]; then
-        scheme=${address%%://*}
-        address=${address#*://}
-        host=${address%%/*}
-        user=${host%@*}
+    while [[ "$address" == *?/ ]]; do
+        address=${address%/}
+    done
 
-        # In web addresses the user name alone can be a token.
-        if [[ "$host" == *@* ]] && [[ "$user" == *:* || "$scheme" == [hH][tT][tT][pP]* ]]; then
-            address=HIDDEN@${address#"$user@"}
+    address=${address%.git}
+
+    # Addresses with a remote helper ("helper::address") stay as they are.
+    if ! remoteIsLocal "$address" && [[ "${address%%/*}" != *::* ]]; then
+        if [[ "$address" == *://* ]]; then
+            string::toLower scheme "${address%%://*}"
+            address=${address#*://}
+            host=${address%%/*}
+            path=${address#"$host"}
+        else
+            scheme=ssh
+            host=${address%%:*}
+            path=${address#*:}
+            path=/${path#/}
         fi
 
-        # Such as "?access_token=...".
-        if [[ "$address" == *\?* ]]; then
-            address="${address%%\?*}?HIDDEN"
+        if [[ "$scheme" == http || "$scheme" == https ]]; then
+            host=${host##*@}
         fi
 
-        address=$scheme://$address
+        # The user name before "@" stays as it is.
+        string::toLower address "${host##*@}"
+        address=$scheme://${host%"${host##*@}"}$address$path
     fi
 
     printf '%s\n' "$address"
+}
+
+
+# Writes the address of a remote with "HIDDEN" in place of anything that may be
+# a password or token, to show it. It rather hides too much.
+#
+# $1 - Address of the remote.
+# $2 - "manifest" when the address is from the manifest. There, a user name
+#      without a password is for everyone. Elsewhere it can be a token.
+remoteWithoutSecrets() {
+    local address helper scheme user
+
+    address=$1
+
+    if remoteIsLocal "$address"; then
+        printf '%s\n' "$address"
+
+        return 0
+    fi
+
+    helper=
+    scheme=
+
+    while [[ "${address%%[/@]*}" == *::* ]]; do
+        helper=$helper${address%%::*}::
+        address=${address#*::}
+    done
+
+    if [[ "$address" == *://* ]]; then
+        scheme=${address%%://*}://
+        address=${address#*://}
+    fi
+
+    # Up to the last "@", because a password may have an "@" or "/" in it.
+    if [[ "$address" == *@* ]]; then
+        user=${address%@*}
+
+        if [[ "$user" == *[:/?#]* ]] || [[ "${2-}" != manifest && "$scheme" == [hH][tT][tT][pP]* ]]; then
+            address=HIDDEN@${address##*@}
+        fi
+    fi
+
+    # Such as "?access_token=..." or "#...".
+    if [[ "$address" == *[?#]* ]]; then
+        user=${address%%[?#]*}
+        address=$user${address:${#user}:1}HIDDEN
+    fi
+
+    printf '%s\n' "$helper$scheme$address"
 }

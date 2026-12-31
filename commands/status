@@ -87,13 +87,13 @@ cmdStatusShow() {
 }
 
 
-# Compares the current branch with its upstream branch, as it was at the last
+# Compares the current branch with its remote branches, as they were at the last
 # fetch. This does not use the network.
 #
 # Writes text for the status line, such as ", 2 commits to push, 1 to pull".
 # Writes nothing when both are the same or there is no upstream branch.
 cmdStatusCommits() {
-    local branch counts pull push word
+    local branch pull push
 
     branch=$(git symbolic-ref -q HEAD) || return 0
 
@@ -102,29 +102,38 @@ cmdStatusCommits() {
         return 0
     fi
 
-    counts=$(git rev-list --left-right --count '@{upstream}...HEAD' -- 2> /dev/null) || return 0
-    pull=${counts%%[!0-9]*}
-    push=${counts##*[!0-9]}
-    word=" commits"
+    pull=$(git rev-list --count 'HEAD..@{upstream}' -- 2> /dev/null) || return 0
+    push=$(projectCountPush) || return 0
 
     if [[ "$push" -gt 0 ]]; then
-        [[ "$push" -ne 1 ]] || word=" commit"
-        printf ', %s%s to push' "$push" "$word"
-        word=
-    elif [[ "$pull" -eq 1 ]]; then
-        word=" commit"
+        printf ', %s to push' "$(cmdStatusCount "$push")"
     fi
 
-    if [[ "$pull" -gt 0 ]]; then
-        printf ', %s%s to pull' "$pull" "$word"
+    if [[ "$pull" -gt 0 && "$push" -gt 0 ]]; then
+        printf ', %s to pull' "$pull"
+    elif [[ "$pull" -gt 0 ]]; then
+        printf ', %s to pull' "$(cmdStatusCount "$pull")"
     fi
 }
 
 
-# Warns when the project's remote in the manifest is not the address that the
-# checkout uses. gg does not change it.
+# Writes "1 commit" or "2 commits".
 #
-# The configured address is read as it is, without the replacements of
+# $1 - The number.
+cmdStatusCount() {
+    if [[ "$1" -eq 1 ]]; then
+        echo "1 commit"
+    else
+        echo "$1 commits"
+    fi
+}
+
+
+# Warns when the project's remote in the manifest is not an address that the
+# checkout uses. gg does not change it. Any of the checkout's remotes may
+# have it: with a fork, "origin" is often the fork.
+#
+# The configured addresses are read as they are, without the replacements of
 # url.*.insteadOf that "git remote" shows.
 #
 # $1 - Project identifier.
@@ -132,13 +141,19 @@ cmdStatusCommits() {
 #
 # Returns nothing.
 cmdStatusRemote() {
-    local actual desired
+    local actual address desired name shownActual shownDesired
 
     desired=$(getProjectConfig "$1" remote)
+
+    if ! remoteIsSafe "$desired"; then
+        safeText "The remote in the manifest is unsafe: $(remoteWithoutSecrets "$desired" manifest)"
+
+        return 0
+    fi
+
     actual=$(git config remote.origin.url) || return 0
 
-    # A remote that starts with "-" is refused when cloning.
-    if [[ -z "$desired" || "$desired" == -* || -z "$actual" ]]; then
+    if [[ -z "$desired" || -z "$actual" ]]; then
         return 0
     fi
 
@@ -147,10 +162,22 @@ cmdStatusRemote() {
         desired=$2/$desired
     fi
 
-    if remoteIsSame "$desired" "$actual"; then
-        return 0
-    fi
+    while IFS= read -r name; do
+        address=$(git config "remote.$name.url") || continue
 
-    safeText "The remote is '$(remoteWithoutSecrets "$actual")' instead of '$(remoteWithoutSecrets "$desired")'"
-    safeText "To change it:  git -C $(printf '%q' "$PWD") remote set-url origin $(printf '%q' "$(remoteWithoutSecrets "$desired")")"
+        if remoteIsSame "$desired" "$address"; then
+            return 0
+        fi
+    done <<< "$(git remote)"
+
+    shownActual=$(remoteWithoutSecrets "$actual")
+    shownDesired=$(remoteWithoutSecrets "$desired" manifest)
+    safeText "The remote is '$shownActual' instead of '$shownDesired'"
+
+    # A command with "HIDDEN" in it would not work.
+    if [[ "$shownActual" == "$actual" && "$shownDesired" == "$desired" ]]; then
+        safeText "To change it:  git -C $(printf '%q' "$PWD") remote set-url origin $(printf '%q' "$desired")"
+    else
+        echo "To change it, set the remote 'origin' to the address in the manifest."
+    fi
 }
