@@ -467,7 +467,7 @@ test_projectForEachToolsFirstAddsFailures() {
 # "a-b" sorts between "a" and "a/b", but it is not inside "a".
 test_projectForEachRunsParentsFirst() {
     loadCoreLibraries
-    manifestParse $'[deep]\npath=a/b/c/d\n[child]\npath=./a//b\n[beside]\npath=a-b\n[parent]\npath=a/\n[none]\nk=1'
+    manifestParse $'[default]\nremote=x\n[deep]\npath=a/b/c/d\n[child]\npath=./a//b\n[beside]\npath=a-b\n[parent]\npath=a/\n[none]\nk=1'
     eachCommand() {
         [[ "$1" != parent ]] || sleep 1
         echo "$1 in [$projectParentPath]" >> "$T/out"
@@ -483,7 +483,7 @@ test_projectForEachRunsParentsFirst() {
 # projects with the same path can be left out.
 test_projectForEachNestingWithFilter() {
     loadCoreLibraries
-    manifestParse $'[deep]\npath=a/b/c\ntags=x\n[mid]\npath=a/b\n[mid2]\npath=a/b\ntags=x\n[top]\npath=a\n[top2]\npath=a'
+    manifestParse $'[default]\nremote=x\n[deep]\npath=a/b/c\ntags=x\n[mid]\npath=a/b\n[mid2]\npath=a/b\ntags=x\n[top]\npath=a\n[top2]\npath=a'
     eachCommand() {
         echo "$1 in [$projectParentPath]"
     }

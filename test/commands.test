@@ -685,7 +685,7 @@ path=a"
     initGroup
     GG_FILTER_TAGS=in run gg sync
     assertEquals 1 "$result" "$output"
-    assertContains "$output" "*** Not cloning inner because the project around it is missing: a/"
+    assertContains "$output" "*** Not cloning inner because the project around it is missing and the tag filter leaves it out: a/"
     assertMissing a
     run gg sync
     assertEquals 0 "$result" "$output"
@@ -1028,6 +1028,38 @@ test_syncCompletesKilledClone() {
     assertEquals precious "$(cat alpha/two)"
     assertEquals .git$'\n'file$'\n'two "$(ls -A alpha)"
     assertEquals "" "$(ls -A .gg/clones)"
+}
+
+# A project without a remote only names a folder. Others can be inside.
+test_projectsInsideFolderWithoutRemote() {
+    makeRemote inner
+    makeRemote outer
+    setManifest "[folder]
+path=o/a
+[outer]
+remote=$T/remotes/outer.git
+path=o
+[inner]
+remote=$T/remotes/inner.git
+path=o/a/b"
+    initGroup
+    mv "$T/remotes/outer.git" "$T/remotes/moved.git"
+    run gg sync
+    assertEquals 2 "$result" "$output"
+    assertContains "$output" "*** Not cloning inner because the project around it is missing: o/"
+    mv "$T/remotes/moved.git" "$T/remotes/outer.git"
+
+    for i in 1 2; do
+        run gg sync
+        assertEquals 0 "$result" "$output"
+        assertContains "$output" "*** No remote set for folder"
+        assertEquals inner "$(cat o/a/b/file)"
+        assertEquals outer "$(cat o/file)"
+    done
+
+    run gg status
+    assertEquals 0 "$result" "$output"
+    assertContains "$output" "*** folder: No remote set."
 }
 
 # A link would lead the clone to a folder outside of the group.

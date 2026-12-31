@@ -33,6 +33,12 @@ cmdStatusEach() {
         return 0
     fi
 
+    if [[ -e "./$path" ]] && projectIsOnlyFolder "$1" "$path"; then
+        status "$1: No remote set."
+
+        return 0
+    fi
+
     if projectIsMissing "$path"; then
         status "$1: Not checked out."
 

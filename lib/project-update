@@ -49,14 +49,14 @@ projectCloneMissing() {
         return 0
     fi
 
-    if ! projectIsMissing "$path"; then
-        return 0
-    fi
-
-    if [[ -z "$(getProjectConfig "$1" remote)" ]]; then
+    if projectIsOnlyFolder "$1" "$path"; then
         status "No remote set for $1"
         path=
 
+        return 0
+    fi
+
+    if ! projectIsMissing "$path"; then
         return 0
     fi
 

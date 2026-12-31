@@ -28,7 +28,8 @@
 # so the failures are counted from the status codes instead.
 projectForEach() {
     local code codes failures i level levels more names PARALLEL_JOBS
-    local parents project projectParentPath sameAs
+    local parents parentsFiltered project projectParentFiltered
+    local projectParentPath sameAs
 
     if [[ "${projectForEachSet-all}" != tools ]]; then
         manifestCheck || return 1
@@ -73,6 +74,8 @@ projectForEach() {
                     # Read by projectClone.
                     # shellcheck disable=SC2034
                     projectParentPath=${parents[i]}
+                    # shellcheck disable=SC2034
+                    projectParentFiltered=${parentsFiltered[i]}
                     parallel::run projectForEachJob "$@" "${names[i]}"
                 fi
             fi
@@ -102,30 +105,40 @@ projectForEach() {
 # Uses "names" and sets these arrays, with an entry for each name:
 #
 #   levels  - Number of projects around this one.
-#   parents - Path of the closest project around this one, or empty.
+#   parents - Path of the closest project around this one, or empty. Projects
+#             without a remote do not count when they are not there, because
+#             they can not be cloned.
+#   parentsFiltered - "true" when the tag filter leaves that project out.
 #   sameAs  - Name of another project with the same path, or empty.
 #
 # shellcheck disable=SC2034
 projectForEachNesting() {
-    local around depth i line lines open openIndex path project selected
+    local around depth i j k line lines open openIndex path project selected
 
     levels=()
     parents=()
+    parentsFiltered=()
     sameAs=()
+    selected=()
     lines=
     i=0
+    j=0
 
     for project in "${gg_manifest[@]}"; do
-        # "names" has some of these projects, in the same order.
-        selected=
+        # "names" has some of these projects, in the same order. "selected"
+        # has their places in it, and is empty for the others.
+        selected[j]=
 
         if [[ "$i" -lt "${#names[@]}" && "${names[i]}" == "$project" ]]; then
-            selected=$i
+            selected[j]=$i
             levels[i]=0
             parents[i]=
+            parentsFiltered[i]=false
             sameAs[i]=
             i=$((i + 1))
         fi
+
+        j=$((j + 1))
 
         # Nothing is inside gg's own repositories.
         if projectIsTool "$project" || [[ "${projectForEachSet-all}" == tools ]]; then
@@ -136,20 +149,21 @@ projectForEachNesting() {
 
         # The project's own job reports a missing or unsafe path.
         if [[ -n "$path" && "$path" != *[[:cntrl:]]* ]]; then
-            lines="$lines$path"$'\t'"$selected"$'\n'
+            lines="$lines$path"$'\t'"$((j - 1))"$'\n'
         fi
     done
 
     # Sorted, a folder comes right before everything inside it. "open" has the
     # projects around the current line, from the outside in, and "openIndex"
-    # their places in "names", empty for those that are left out.
+    # their places in gg_manifest.
     depth=0
     open=()
     openIndex=()
 
     while IFS= read -r line; do
         [[ -n "$line" ]] || continue
-        i=${line##*$'\t'}
+        j=${line##*$'\t'}
+        i=${selected[j]}
         path=${line%$'\t'*}
 
         while [[ "$depth" -gt 0 && "$path" != "${open[depth - 1]}"* ]]; do
@@ -157,7 +171,7 @@ projectForEachNesting() {
         done
 
         if [[ "$depth" -gt 0 && "$path" == "${open[depth - 1]}" ]]; then
-            around=${openIndex[depth - 1]}
+            around=${selected[${openIndex[depth - 1]}]}
 
             if [[ -z "$i" ]]; then
                 continue
@@ -174,11 +188,21 @@ projectForEachNesting() {
 
         if [[ -n "$i" ]]; then
             levels[i]=$depth
-            [[ "$depth" -eq 0 ]] || parents[i]=${open[depth - 1]}
+            k=$depth
+
+            while [[ "$k" -gt 0 && -z "${parents[i]}" ]]; do
+                k=$((k - 1))
+                around=${openIndex[k]}
+
+                if [[ -n "$(getProjectConfig "${gg_manifest[around]}" remote)" ]] || ! projectIsMissing "${open[k]}"; then
+                    parents[i]=${open[k]}
+                    [[ -n "${selected[around]}" ]] || parentsFiltered[i]=true
+                fi
+            done
         fi
 
         open[depth]=$path
-        openIndex[depth]=$i
+        openIndex[depth]=$j
         depth=$((depth + 1))
     done <<< "$(printf '%s' "$lines" | LC_ALL=C sort)"
 }

@@ -12,6 +12,7 @@
 # projectForEach sets projectParentPath when this project goes inside another
 # project's folder. Without the parent, cloning this one would create its
 # folder, and git can not clone the parent into a folder with files.
+# projectParentFiltered is "true" when the tag filter leaves the parent out.
 #
 # $1 - Project name.
 # $2 - Path, already checked with getProjectPath.
@@ -25,7 +26,7 @@ projectClone() {
     remote="$(getProjectConfig "$1" remote)"
 
     if ! remoteIsSafe "$remote"; then
-        status "Refusing unsafe remote for $1: $(remoteWithoutSecrets "$remote" manifest)"
+        status "Refusing unsafe remote for $1: $(remoteWithoutSecrets "$remote")"
 
         return 1
     fi
@@ -37,7 +38,11 @@ projectClone() {
     fi
 
     if [[ -n "${projectParentPath-}" ]] && projectIsMissing "$projectParentPath"; then
-        status "Not cloning $1 because the project around it is missing: $projectParentPath"
+        if ${projectParentFiltered-false}; then
+            status "Not cloning $1 because the project around it is missing and the tag filter leaves it out: $projectParentPath"
+        else
+            status "Not cloning $1 because the project around it is missing: $projectParentPath"
+        fi
 
         return 1
     fi
