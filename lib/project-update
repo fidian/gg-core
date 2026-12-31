@@ -36,8 +36,8 @@ projectForEachToolsFirst() {
 #            the project has no path or no remote. That is not an error.
 #   cloned - "true" when it was cloned now, "false" when it already existed.
 #
-# Returns 1 when the path, remote or branch is unsafe, or git's return code
-# when it can not be cloned.
+# Returns 1 when the path, remote or branch is unsafe or an earlier clone can
+# not be completed, or git's return code when it can not be cloned.
 # shellcheck disable=SC2034
 projectCloneMissing() {
     cloned=false
@@ -57,7 +57,9 @@ projectCloneMissing() {
     fi
 
     if ! projectIsMissing "$path"; then
-        return 0
+        projectCloneComplete "./$path"
+
+        return
     fi
 
     projectClone "$1" "$path" || return

@@ -55,8 +55,8 @@ projectClone() {
         return 1
     fi
 
-    # Without the name of the temporary folder.
-    cmd=(projectGit clone --quiet)
+    # For "git clone".
+    cmd=()
 
     if [[ -z "$branch" ]]; then
         status "Cloning $1 into $2"

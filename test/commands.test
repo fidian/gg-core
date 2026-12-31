@@ -794,7 +794,11 @@ test_syncKeepsRecordsOfRunningClones() {
     setManifest ""
     initGroup
     owner="$(uname -n) $(readlink /proc/self/ns/pid 2> /dev/null)"
-    mkdir -p .gg/clones .gg-clone.odd .gg-clone.empty .gg-clone.dead
+    mkdir -p .gg/clones .gg-clone.odd .gg-clone.empty .gg-clone.dead .gg-clone.full/x
+    # Also a complete clone, which was not moved to its place.
+    git init -q .gg-clone.full/alpha
+    touch .gg-clone.full/alpha/file
+    printf '%s\n' "$owner" 999999999 ./.gg-clone.full > .gg/clones/full
     printf '%s\n' "$owner" 99999999x ./.gg-clone.odd > .gg/clones/odd
     printf '%s\n' "$owner" "" ./.gg-clone.empty > .gg/clones/empty
     printf '%s\n' "$owner" 999999999 ./.gg-clone.dead > .gg/clones/dead
@@ -808,6 +812,7 @@ test_syncKeepsRecordsOfRunningClones() {
     assertExists .gg-clone.odd
     assertExists .gg-clone.empty
     assertMissing .gg-clone.dead
+    assertMissing .gg-clone.full
     assertEquals "early empty far odd partial" "$(cd .gg/clones && echo *)"
 }
 
@@ -959,7 +964,10 @@ $(manifestEntry beta)"
     shim mv 'echo precious > "$GROUP/beta/file"'
     PATH="$T/bin:$PATH" run gg sync
     assertEquals 1 "$result" "$output"
-    assertContains "$output" "*** Cloned, but not over the files that were added at the same time: beta"
+    assertContains "$output" "*** The clone is not complete: beta"
+    assertContains "$output"$'\n' "  file"$'\n'
+    assertContains "$output" "someone else added them"
+    assertNotContains "$output" "could not be written"
     assertEquals precious "$(cat beta/file)"
     # The same when cloning fails.
     rm -rf beta "$T/bin/mv" "$T/remotes/beta.git"
@@ -989,17 +997,18 @@ test_syncExplainsUnwritableFolder() {
     assertEquals "" "$(ls -A .gg/clones)"
 }
 
-# With an existing folder there are two steps. The next sync does the second
-# one when gg was killed in between.
-test_syncCompletesKilledClone() {
-    local i pid temp
+# Makes a group with an empty folder for alpha, which has the files "file",
+# "sub/file" and "two", and starts "gg sync". It stops for a minute after it
+# wrote "file". Sets $pid, which is also its process group.
+startBlockedCheckout() {
+    local i
 
     makeRemote alpha
-    (cd work-alpha && echo two > two && git add two && git commit -q -m two && git push -q origin master 2> /dev/null)
+    (cd "$T/work-alpha" && mkdir sub && echo sub > sub/file && echo two > two && git add . && git commit -q -m two && git push -q origin master 2> /dev/null)
     setManifest "$(manifestEntry alpha)"
     initGroup
-    mkdir alpha
-    shim git 'case "$*" in *"checkout-index --all"*) touch "$GROUP/../started"; exec sleep 60;; esac'
+    mkdir -m 700 alpha
+    shim git "case \"\$*\" in *checkout-index*) $(command -v git) --git-dir=.git --work-tree=. checkout-index file; touch $T/started; exec sleep 60;; esac"
     set -m
     PATH="$T/bin:$PATH" gg sync > "$T/blocked.log" 2>&1 &
     pid=$!
@@ -1010,24 +1019,205 @@ test_syncCompletesKilledClone() {
         sleep 0.1
     done
 
-    temp=$(echo alpha/.gg-clone.*)
-    assertExists "$temp"
-    assertMissing alpha/file
-    # While that gg is running, another one leaves it alone.
+    assertExists alpha/file
+    assertMissing alpha/two
+    # Files are written only once.
+    assertEquals "" "$(find alpha/.gg-clone.* -name file)"
+}
+
+# Bug: after Control-C or "kill" while the files were written, the project
+# missed files, and every later sync said that it was up to date.
+test_syncCompletesInterruptedClone() {
+    checkInterruptedClone INT
+}
+
+test_syncCompletesTerminatedClone() {
+    checkInterruptedClone TERM
+}
+
+test_syncCompletesHungUpClone() {
+    checkInterruptedClone HUP
+}
+
+test_syncCompletesKilledClone() {
+    checkInterruptedClone KILL
+}
+
+# $1 - Signal, sent to gg and everything it started.
+checkInterruptedClone() {
+    local pid status
+
+    if [[ "$1" != KILL && "$(trap 'true' "$1"; trap -p "$1")" != *true* ]]; then
+        echo "SKIP: $1 was ignored when this shell started, so it cannot be trapped"
+
+        return 0
+    fi
+
+    startBlockedCheckout
+    kill "-$1" -- "-$pid"
+    status=0
+    wait "$pid" 2> /dev/null || status=$?
+    [[ "$status" -ne 0 ]] || fail "gg should have failed"
+    # Before Bash 4.3, jobs in the background ignore INT.
+    kill -9 -- "-$pid" 2> /dev/null || true
+
+    # Until it is complete, status tells it and checkout does nothing. After
+    # status, git knows that "file" is unchanged, so check it without that too.
+    if [[ "$1" != KILL ]]; then
+        run gg status
+        assertContains "$output" "The clone is not complete."
+        run gg checkout other
+        assertEquals 1 "$result" "$output"
+        assertContains "$output" "*** Not switching alpha because a clone is in progress."
+    fi
+
     run gg sync
     assertEquals 0 "$result" "$output"
-    assertContains "$output" "another gg may be using: $temp"
-    assertMissing alpha/file
+    assertContains "$output" "*** Completing the clone: alpha"
+    assertEquals alpha$'\n'sub$'\n'two "$(cat alpha/file alpha/sub/file alpha/two)"
+    assertEquals "" "$(cd alpha && git status --porcelain)"
+    assertEquals "" "$(ls -A .gg/clones)"
+    assertEquals "" "$(echo alpha/.git/gg-* | grep -v '\*')"
+    assertContains "$(ls -ld alpha)" "drwx------"
+    assertNotContains "$(gg status)" "not complete"
+}
+
+# While the first gg writes the files, the second one waits.
+test_syncWaitsForFilesOfOtherGg() {
+    local i pid second
+
+    startBlockedCheckout
+    rm "$T/bin/git"
+    shim sleep "touch $T/waited"
+    PATH="$T/bin:$PATH" gg pull > "$T/second.log" 2>&1 &
+    second=$!
+
+    for i in $(seq 1 100); do
+        [[ ! -e "$T/waited" ]] || break
+        sleep 0.1
+    done
+
+    assertExists "$T/waited"
+    assertMissing alpha/two
     kill -9 -- "-$pid"
     wait "$pid" 2> /dev/null || true
-    echo precious > alpha/two
+    result=0
+    wait "$second" || result=$?
+    assertEquals 0 "$result" "$(cat "$T/second.log")"
+    assertEquals two "$(cat alpha/two)"
+}
+
+# Another gg was faster, but it was killed before it wrote the files.
+test_syncCompletesFasterCloneOfOtherGg() {
+    makeRemote alpha
+    setManifest "$(manifestEntry alpha)"
+    initGroup
+    mkdir alpha
+    shim mv 'case "$*" in *"/.git "*) cp -R "$1" "$GROUP/alpha/.git"; { head -n 1 "$1/gg-incomplete"; echo 999999999; } > "$GROUP/alpha/.git/gg-incomplete"; exit 1;; esac'
+    PATH="$T/bin:$PATH" run gg sync
+    assertEquals 0 "$result" "$output"
+    assertContains "$output" "*** Another program cloned it at the same time: alpha"
+    assertContains "$output" "*** Completing the clone: alpha"
+    assertEquals alpha "$(cat alpha/file)"
+    assertEquals "" "$(cd alpha && git status --porcelain)"
+}
+
+# Bug: with a full disk, gg said that files were added at the same time, and
+# the next sync did not notice that others were missing.
+test_syncReportsFilesThatCannotBeWritten() {
+    local command
+
+    makeRemote alpha
+    (cd work-alpha && echo two > two && git add . && git commit -q -m two && git push -q origin master 2> /dev/null)
+    setManifest "$(manifestEntry alpha)"
+    initGroup
+    mkdir alpha
+    shim git 'case "$*" in *checkout-index*) printf al > file; echo "error: unable to write file file" >&2; exit 128;; *$FAIL*) exit 128;; esac'
+
+    # The first sync, and later ones as long as it does not work, also when git
+    # can not even compare the files.
+    for command in sync sync pull "pull diff"; do
+        FAIL=none
+        [[ "$command" != *diff ]] || FAIL="diff --name-only"
+        export FAIL
+        command=${command% *}
+        PATH="$T/bin:$PATH" run gg "$command"
+        assertEquals 1 "$result" "$output"
+        assertContains "$output" "*** The clone is not complete: alpha"
+        assertContains "$output" "error: unable to write file file"
+        assertContains "$output" "Some files could not be written.  Sync again to write them."
+    done
+
+    # Now it works, but gg can not know who made the first file.
+    run gg sync
+    assertEquals 1 "$result" "$output"
+    assertEquals two "$(cat alpha/two)"
+    assertEquals al "$(cat alpha/file)"
+    assertNotContains "$output" "could not be written"
+    assertNotContains "$output" "already exists"
+    assertContains "$output" "even if they are your own:"
+    # The command works as it is shown.
+    eval "$(printf '%s\n' "$output" | grep '^  git -C')"
     run gg sync
     assertEquals 0 "$result" "$output"
-    assertContains "$output" "*** Completing the clone: alpha/"
     assertEquals alpha "$(cat alpha/file)"
-    assertEquals precious "$(cat alpha/two)"
-    assertEquals .git$'\n'file$'\n'two "$(ls -A alpha)"
-    assertEquals "" "$(ls -A .gg/clones)"
+    assertNotContains "$(gg status)" "not complete"
+}
+
+# The settings in the .git of another user could run commands.
+test_syncLeavesIncompleteCloneOfOtherUser() {
+    local file mark
+
+    makeRemote alpha
+    setManifest "$(manifestEntry alpha)"
+    initGroup
+    gg sync > /dev/null 2>&1
+    rm alpha/file
+    printf 'x\n999999999\n' > alpha/.git/gg-incomplete
+    file=.gg/gg-core/lib/project-clone-safely
+    cp "$file" "$T/own"
+    sed 's| -O "$1/.git" | ! -O "$1/.git" |' "$T/own" > "$file"
+    ! cmp -s "$T/own" "$file" || fail "nothing replaced"
+    run gg sync
+    assertContains "$output" "*** Leaving an incomplete clone because its .git belongs to another user: alpha"
+    assertMissing alpha/file
+    # The same right after moving it there.
+    rm -rf alpha
+    mkdir alpha
+    run gg sync
+    assertContains "$output" "belongs to another user: alpha"
+    assertMissing alpha/file
+    cp "$T/own" "$file"
+    # A link could lead to anything. Nothing is written there.
+    mark=$(cat alpha/.git/gg-incomplete)
+    mv alpha/.git "$T/moved"
+    ln -s "$T/moved" alpha/.git
+    run gg sync
+    assertEquals 1 "$result" "$output"
+    assertContains "$output" "belongs to another user: alpha"
+    assertMissing alpha/file
+    assertEquals "$mark" "$(cat "$T/moved/gg-incomplete")"
+}
+
+# An empty remote has no files to write. Submodules come after the files.
+test_syncClonesEmptyRemoteAndSubmoduleIntoFolder() {
+    git config --global protocol.file.allow always
+    git init -q --bare "$T/remotes/none.git"
+    makeRemote lib
+    makeRemote alpha
+    (cd work-alpha && git submodule --quiet add "$T/remotes/lib.git" lib && ln -s file link && echo x > run && chmod 755 run && git add . && git commit -q -m lib && git push -q origin master 2> /dev/null)
+    setManifest "$(manifestEntry none)
+$(manifestEntry alpha)"
+    initGroup
+    mkdir none alpha
+    run gg sync
+    assertEquals 0 "$result" "$output"
+    assertEquals .git "$(ls -A none)"
+    assertEquals lib "$(cat alpha/lib/file)"
+    assertEquals file "$(readlink alpha/link)"
+    [[ -x alpha/run ]] || fail "not executable"
+    assertEquals "" "$(cd alpha && git status --porcelain)"
+    assertEquals "" "$(echo alpha/.git/gg-* none/.git/gg-* | grep -v '\*')"
 }
 
 # A project without a remote only names a folder. Others can be inside.

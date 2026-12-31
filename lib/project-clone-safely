@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Clones to a temporary folder and moves the project to its place when it is
 # complete. When gg is killed or the power fails, there is no half-made project
-# that later commands would trip over.
+# that later commands would trip over. Only for an existing folder the files are
+# written last, see projectCloneFill.
 #
 # The temporary folder is next to the destination. For an existing empty folder
 # it is inside, so that folder keeps its permissions and it does not matter
@@ -15,30 +16,34 @@
 # make gg delete anything.
 #
 # $1    - Path of the destination, without a slash at the end.
-# $2-$@ - Command that clones. The folder for the clone is added to it.
+# $2-$@ - Options for "git clone", "--" and the remote.
 #
-# Returns the command's return code, or 1 for other problems.
+# Returns git's return code, or 1 for other problems.
 projectCloneSafely() {
     # metaDir comes from the gg loader.
     # shellcheck disable=SC2154
     (
-        local clone destination parent pid record temp
+        local clone destination noCheckout parent pid record temp
 
         destination=./$1
         parent=${destination%/*}
         shift
         mkdir -p "$parent" "$metaDir/clones" || return 1
-        [[ ! -d "$destination" ]] || parent=$destination
+        noCheckout=()
+
+        if [[ -d "$destination" ]]; then
+            parent=$destination
+            noCheckout=(--no-checkout)
+        fi
+
         record=$(mktemp "$metaDir/clones/XXXXXXXX") || return 1
         temp=$parent/.gg-clone.${record##*/}
 
         # The clone has the name of the destination, see projectCloneRename.
         clone=$temp/${destination##*/}
 
-        # Written first, so there is never an unknown folder. The process is
-        # this subshell, which "$$" is not and which only new versions of Bash
-        # have in a variable.
-        pid=$(exec sh -c 'echo "$PPID"')
+        # Written first, so there is never an unknown folder.
+        pid=$(projectCloneProcess)
 
         # "mkdir" fails when the folder exists, so after it the folder is ours
         # to delete.
@@ -51,7 +56,7 @@ projectCloneSafely() {
 
         # Also after Control-C.
         trap 'rm -rf "$temp" && rm -f "$record"' EXIT
-        "$@" "$clone" || return
+        projectGit clone --quiet ${noCheckout[@]+"${noCheckout[@]}"} "$@" "$clone" || return
 
         # Another project may have added a symbolic link.
         if ! projectPathIsSafe "" "$destination"; then
@@ -83,18 +88,25 @@ projectCloneRename() {
 }
 
 
-# Puts a complete clone into an existing folder, which stays as it is.
+# Puts a clone into an existing folder, which stays as it is.
 #
-# When gg is killed between the two steps, some files are missing. The clone is
-# in the temporary folder then, without its .git, and that is how
-# projectCloneCleanUp knows that it has to do the second step.
+# First only the .git is moved, with a mark in it. projectCloneComplete writes
+# the files and then removes the mark. When that is interrupted or fails, the
+# mark stays, so every later sync and pull completes the project or reports it.
 #
-# $1 - The clone.
+# $1 - The clone. Only its .git is used.
 # $2 - Destination: an empty folder, unless something was added while git was
 #      cloning.
 #
 # Returns 0 when the project is there, also when another gg was faster.
 projectCloneFill() {
+    projectCloneMark "$1" || return 1
+
+    # The index lists the files to write. An empty remote has none.
+    if git --git-dir="$1/.git" rev-parse -q --verify HEAD > /dev/null; then
+        git --git-dir="$1/.git" read-tree HEAD || return 1
+    fi
+
     # This "mv" fails when there is a .git with anything in it.
     if ! projectIsMissing "$2" || ! mv "$1/.git" "$2/" 2> /dev/null; then
         projectCloneIsThere "$1" "$2"
@@ -102,12 +114,139 @@ projectCloneFill() {
         return
     fi
 
-    # This does not replace files.
-    if ! (cd "$2" && git --git-dir=.git --work-tree=. checkout-index --all); then
-        status "Cloned, but not over the files that were added at the same time: ${2#./}"
+    projectCloneWrite "$2"
+}
+
+
+# Marks a repository as incomplete, by the current process.
+#
+# $1 - Path of the project.
+projectCloneMark() {
+    printf '%s\n' "$(projectCloneOwner)" "$(projectCloneProcess)" > "$1/.git/gg-incomplete"
+}
+
+
+# Completes a project when it has a mark from projectCloneFill.
+#
+# $1 - Path of the project.
+#
+# Returns 0 when there is no mark or the project is complete now. Otherwise
+# this shows what to do and returns 1.
+projectCloneComplete() {
+    local mark owner pid seconds
+
+    mark=$1/.git/gg-incomplete
+    [[ -e "$mark" ]] || return 0
+    projectCloneIsOwn "$1" || return 1
+
+    # Another gg may be writing the files right now. After this time, do it
+    # here as well: neither of them replaces files.
+    seconds=0
+
+    while [[ "$seconds" -lt 30 ]]; do
+        owner=
+        pid=
+        {
+            IFS= read -r owner
+            IFS= read -r pid
+        } 2> /dev/null < "$mark" || :
+
+        [[ -e "$mark" ]] || return 0
+
+        if [[ "$owner" == "$(projectCloneOwner)" ]] && ! projectCloneIsRunning "$pid"; then
+            break
+        fi
+
+        sleep 1
+        seconds=$((seconds + 1))
+    done
+
+    status "Completing the clone: ${1#./}"
+    projectCloneMark "$1" && projectCloneWrite "$1"
+}
+
+
+# Checks the owner of a project's .git. Its settings can run commands. git
+# checks this too, but not when ".git" is named, as in projectCloneWrite.
+#
+# $1 - Path of the project.
+#
+# Returns 1 and shows a message when it is a link or belongs to someone else.
+projectCloneIsOwn() {
+    if [[ -d "$1/.git" && ! -L "$1/.git" && -O "$1/.git" ]]; then
+        return 0
+    fi
+
+    status "Leaving an incomplete clone because its .git belongs to another user: ${1#./}"
+
+    return 1
+}
+
+
+# Writes the files of a project with a mark and then removes the mark. This
+# never replaces files.
+#
+# $1 - Path of the project.
+#
+# Returns 1 and shows what to do when the project is still not complete.
+projectCloneWrite() {
+    projectCloneIsOwn "$1" || return 1
+
+    (
+        local changed errors line missing path
+
+        path=${1#./}
+        cd "$1" || return 1
+
+        # With another index file, a kill does not leave a lock in the project.
+        # "--index" saves the times of the files, so git knows that they are
+        # unchanged.
+        if [[ ! -e .git/index ]] || errors=$(
+            rm -f .git/gg-index.lock &&
+                cp .git/index .git/gg-index &&
+                GIT_INDEX_FILE=.git/gg-index git --git-dir=.git --work-tree=. checkout-index --all --index 2>&1 &&
+                mv -f .git/gg-index .git/index
+        ); then
+            rm -f .git/gg-incomplete
+
+            return
+        fi
+
+        # Files that were there already are only a problem when they are
+        # different. On a full disk, git may not even be able to compare.
+        rm -f .git/gg-index
+        missing=$(git --git-dir=.git --work-tree=. diff --name-only --diff-filter=D 2> /dev/null) || missing=unknown
+        changed=$(git --git-dir=.git --work-tree=. diff --name-only --diff-filter=MT 2> /dev/null) || changed=
+
+        if [[ -z "$missing$changed" ]]; then
+            rm -f .git/gg-incomplete
+
+            return
+        fi
+
+        status "The clone is not complete: $path"
+
+        while IFS= read -r line; do
+            [[ -z "$line" || "$line" == *" already exists, no checkout" ]] || safeText "$line"
+        done <<< "$errors"
+
+        if [[ -n "$missing" ]]; then
+            echo "Some files could not be written.  Sync again to write them."
+        fi
+
+        if [[ -n "$changed" ]]; then
+            echo "These files are not as in the project.  Only a part was written, or someone else added them:"
+
+            while IFS= read -r line; do
+                safeText "  $line"
+            done <<< "$changed"
+
+            echo "To keep them, commit them.  To replace them, even if they are your own:"
+            echo "  $(projectCommand checkout -- .)"
+        fi
 
         return 1
-    fi
+    )
 }
 
 
@@ -116,12 +255,14 @@ projectCloneFill() {
 # $1 - The clone.
 # $2 - Destination.
 #
-# Returns 0 when another gg was faster, 1 otherwise.
+# Returns 0 when another gg was faster and the project is complete, 1
+# otherwise.
 projectCloneIsThere() {
     if projectCloneIsSame "$1" "$2"; then
         status "Another program cloned it at the same time: ${2#./}"
+        projectCloneComplete "$2"
 
-        return 0
+        return
     fi
 
     if [[ -e "$2" || -L "$2" ]]; then
@@ -156,7 +297,7 @@ projectCloneIsSame() {
 #
 # Returns nothing.
 projectCloneCleanUp() {
-    local owner pid record temp
+    local finished owner pid record temp
 
     for record in "${metaDir-}/clones/"*; do
         [[ -f "$record" ]] || continue
@@ -173,38 +314,27 @@ projectCloneCleanUp() {
         # from a gg that is running now.
         [[ -n "$temp" ]] || continue
 
-        if [[ ! -e "$temp" && "$owner" == "$(projectCloneOwner)" ]] && ! projectCloneIsRunning "$pid"; then
-            rm -f "$record"
-        elif [[ -e "$temp" ]]; then
-            if [[ "$owner" == "$(projectCloneOwner)" && "${temp##*/}" == ".gg-clone.${record##*/}" ]] &&
-                ! projectCloneIsRunning "$pid" && projectPathIsSafe "" "$temp"; then
-                projectCloneComplete "$temp"
-                status "Removing an unfinished clone: ${temp#./}"
-                rm -rf "$temp" && rm -f "$record"
-            else
-                status "Leaving an unfinished clone that another gg may be using: ${temp#./}"
-                echo "If no other gg is running, delete that folder."
-            fi
+        finished=false
+
+        if [[ "$owner" == "$(projectCloneOwner)" ]] && ! projectCloneIsRunning "$pid"; then
+            finished=true
         fi
+
+        if [[ ! -e "$temp" ]]; then
+            ! "$finished" || rm -f "$record"
+            continue
+        fi
+
+        # Only a folder with the name that this record gave it is from gg.
+        if "$finished" && [[ "${temp##*/}" == ".gg-clone.${record##*/}" ]] && projectPathIsSafe "" "$temp"; then
+            status "Removing an unfinished clone: ${temp#./}"
+            rm -rf "$temp" && rm -f "$record"
+            continue
+        fi
+
+        status "Leaving an unfinished clone that another gg may be using: ${temp#./}"
+        echo "If no other gg is running, delete that folder."
     done
-}
-
-
-# Does the second step of projectCloneFill when gg was killed before or during
-# it. Only files that are missing are written.
-#
-# $1 - Temporary folder of that gg.
-projectCloneComplete() {
-    local clone name
-
-    name=$(ls -A "$1") || return 0
-    clone=$1/$name
-
-    # Without its .git, but with files: that .git is in the project now.
-    if [[ -n "$name" && "${1%/*}" == */"$name" && -d "$clone" && ! -e "$clone/.git" && -n "$(ls -A "$clone")" && -d "$1/../.git" ]]; then
-        status "Completing the clone: $(projectPathClean "${1%/*}")"
-        (cd "$1/.." && git --git-dir=.git --work-tree=. checkout-index --all --quiet) || :
-    fi
 }
 
 
@@ -212,6 +342,14 @@ projectCloneComplete() {
 # so on Linux it includes the process namespace.
 projectCloneOwner() {
     echo "$(uname -n) $(readlink /proc/self/ns/pid 2> /dev/null)"
+}
+
+
+# Writes the number of the process that runs this as $(projectCloneProcess).
+# In a subshell, "$$" is another one, and only new versions of Bash have this
+# in a variable.
+projectCloneProcess() {
+    exec sh -c 'echo "$PPID"'
 }
 
 

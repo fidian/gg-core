@@ -93,8 +93,6 @@ test_syncPushesResolvedMerge() {
     assertContains "$(remoteLog alpha)" "resolved"
 }
 
-# Bug: syncing in the middle of a merge lost the merge, so committing the
-# result undid the remote's changes.
 # A tag or branch with the short name of the remote branch is something else.
 test_syncMergesRemoteBranchNotTag() {
     syncedGroup alpha
@@ -108,6 +106,8 @@ test_syncMergesRemoteBranchNotTag() {
     assertContains "$(remoteLog alpha)" "change file"
 }
 
+# Bug: syncing in the middle of a merge lost the merge, so committing the
+# result undid the remote's changes.
 test_syncStopsDuringMerge() {
     syncedGroup alpha
     commitIn alpha file mine

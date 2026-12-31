@@ -8,7 +8,10 @@ projectOperation() {
 
     gitDir=$(git rev-parse --git-dir) || return 1
 
-    if [[ -e "$gitDir/MERGE_HEAD" ]]; then
+    if [[ -e "$gitDir/gg-incomplete" ]]; then
+        # See projectCloneFill.
+        echo "clone"
+    elif [[ -e "$gitDir/MERGE_HEAD" ]]; then
         echo "merge"
     elif [[ -e "$gitDir/rebase-apply/applying" ]]; then
         echo "git am"
