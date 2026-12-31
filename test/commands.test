@@ -781,3 +781,45 @@ $(manifestEntry existing)"
     assertExists existing/file
     assertContains "$(ls -ld existing)" "drwx------"
 }
+
+# "gg status" shows how far a branch is from its upstream branch, without
+# asking the remote.
+test_statusShowsCommitsToPushAndPull() {
+    syncedGroup alpha
+    run gg status
+    assertContains "$output"$'\n' "*** alpha: clean"$'\n'
+    commitIn alpha one 1
+    assertContains "$(gg status)"$'\n' "*** alpha: clean, 1 commit to push"$'\n'
+    commitIn alpha two 2
+    pushToRemote alpha remote 1
+    # Not known before a fetch.
+    assertContains "$(gg status)"$'\n' "*** alpha: clean, 2 commits to push"$'\n'
+    (cd alpha && git fetch -q)
+    git config --global log.showSignature true
+    run gg status
+    assertEquals 0 "$result" "$output"
+    assertContains "$output"$'\n' "*** alpha: clean, 2 commits to push, 1 to pull"$'\n'
+    touch alpha/new
+    assertContains "$(gg status)"$'\n' "*** alpha: dirty, 2 commits to push, 1 to pull"$'\n'
+    rm alpha/new
+    (cd alpha && git reset -q --hard origin/master~1)
+    assertContains "$(gg status)"$'\n' "*** alpha: clean, 1 commit to pull"$'\n'
+    pushToRemote alpha remote 2
+    (cd alpha && git fetch -q)
+    assertContains "$(gg status)"$'\n' "*** alpha: clean, 2 commits to pull"$'\n'
+}
+
+test_statusWithoutUpstreamSaysNothingExtra() {
+    syncedGroup alpha
+    (cd alpha && git checkout -q -b topic)
+    commitIn alpha one 1
+    assertContains "$(gg status 2>&1)"$'\n' "*** alpha: clean"$'\n'
+    (cd alpha && git config branch.topic.remote . && git config branch.topic.merge refs/heads/master)
+    assertContains "$(gg status 2>&1)"$'\n' "*** alpha: clean"$'\n'
+    (cd alpha && git checkout -q --detach)
+    assertContains "$(gg status 2>&1)"$'\n' "*** alpha: clean"$'\n'
+    (cd alpha && git checkout -q --orphan empty && git rm -q -rf .)
+    run gg status
+    assertEquals 0 "$result" "$output"
+    assertContains "$output"$'\n' "*** alpha: clean"$'\n'
+}

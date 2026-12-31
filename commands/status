@@ -51,7 +51,7 @@ cmdStatusEach() {
 #
 # Returns 1 when git has an error, otherwise returns true.
 cmdStatusShow() {
-    local actualBranch changes desiredBranch
+    local actualBranch changes commits desiredBranch
 
     # Unlike the normal output, "--porcelain" is the same in every language
     # and with any settings for colors and formats.
@@ -61,10 +61,12 @@ cmdStatusShow() {
         return 1
     fi
 
+    commits=$(cmdStatusCommits)
+
     if [[ -z "$changes" ]]; then
-        status "$1: clean"
+        status "$1: clean$commits"
     else
-        status "$1: dirty"
+        status "$1: dirty$commits"
         git status || return 1
     fi
 
@@ -79,5 +81,39 @@ cmdStatusShow() {
         elif [[ "$actualBranch" != "$desiredBranch" ]]; then
             safeText "On branch '$actualBranch' instead of '$desiredBranch'"
         fi
+    fi
+}
+
+
+# Compares the current branch with its upstream branch, as it was at the last
+# fetch. This does not use the network.
+#
+# Writes text for the status line, such as ", 2 commits to push, 1 to pull".
+# Writes nothing when both are the same or there is no upstream branch.
+cmdStatusCommits() {
+    local branch counts pull push word
+
+    branch=$(git symbolic-ref -q HEAD) || return 0
+
+    # A branch that tracks another local branch has nothing to push.
+    if [[ "$(git config "branch.${branch#refs/heads/}.remote")" == . ]]; then
+        return 0
+    fi
+
+    counts=$(git rev-list --left-right --count '@{upstream}...HEAD' -- 2> /dev/null) || return 0
+    pull=${counts%%[!0-9]*}
+    push=${counts##*[!0-9]}
+    word=" commits"
+
+    if [[ "$push" -gt 0 ]]; then
+        [[ "$push" -ne 1 ]] || word=" commit"
+        printf ', %s%s to push' "$push" "$word"
+        word=
+    elif [[ "$pull" -eq 1 ]]; then
+        word=" commit"
+    fi
+
+    if [[ "$pull" -gt 0 ]]; then
+        printf ', %s%s to pull' "$pull" "$word"
     fi
 }
