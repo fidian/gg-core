@@ -25,6 +25,12 @@ projectEnter() {
         return 1
     fi
 
+    if [[ ! -d "./$2" ]]; then
+        status "Skipping $1 because there is a file in place of its folder: $2"
+
+        return 1
+    fi
+
     cd "./$2" || return 1
     top=$(git --git-dir=.git rev-parse --show-toplevel 2> /dev/null) || top=
 
@@ -37,15 +43,16 @@ projectEnter() {
 
 
 # Determines if a project is not cloned yet. An empty folder counts as not
-# cloned, the same as for "git clone".
+# cloned, the same as for "git clone". A file does not: projectEnter reports it.
 #
 # $1 - Path from getProjectPath.
 #
-# Returns 0 when there is no folder or it is empty, 1 otherwise.
+# Returns 0 when there is nothing or an empty folder, 1 otherwise.
 projectIsMissing() {
     local contents
 
-    [[ -d "./$1" ]] || return 0
+    [[ -e "./$1" || -L "./$1" ]] || return 0
+    [[ -d "./$1" ]] || return 1
 
     # A folder that can not be listed is not empty.
     contents=$(ls -A "./$1" 2> /dev/null) && [[ -z "$contents" ]]

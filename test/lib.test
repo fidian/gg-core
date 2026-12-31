@@ -405,6 +405,40 @@ test_statusReplacesControlCharacters() {
     assertEquals "*** ünï" "$(status ünï)"
 }
 
+test_projectIsMissing() {
+    loadCoreLibraries
+    projectIsMissing none || fail "nothing there"
+    mkdir folder
+    projectIsMissing folder || fail "empty folder"
+    # A folder that can not be listed may have files.
+    ls() {
+        return 1
+    }
+    projectIsMissing folder && fail "folder that can not be listed"
+    touch file
+    projectIsMissing file && fail "file"
+    true
+}
+
+# "kill -0" fails for processes of other users.
+test_projectCloneIsRunning() {
+    loadCoreLibraries
+    projectCloneIsRunning "$$" || fail "this process"
+    projectCloneIsRunning 999999999 && fail "no process"
+    kill() {
+        return 1
+    }
+    ps() {
+        [[ "$*" == "-p 999999999" ]]
+    }
+    projectCloneIsRunning 999999999 || fail "found by ps"
+    ps() {
+        return 1
+    }
+    projectCloneIsRunning 999999999 && fail "no process"
+    [[ ! -e /proc/self ]] || projectCloneIsRunning "$$" || fail "found in /proc"
+}
+
 # Failures in gg's own repositories and in projects are added, at most 254.
 test_projectForEachToolsFirstAddsFailures() {
     loadCoreLibraries
