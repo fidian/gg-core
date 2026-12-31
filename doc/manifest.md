@@ -41,7 +41,7 @@ A manifest is data, never code.  Section names and values are not run by a shell
 
 ### `remote`
 
-This lists the remote URL to use for the initial git clone.  `gg` clones to a temporary folder next to the project's folder, named `.gg-clone.` with random letters, and moves the project to its place when the clone is complete.  If `gg` is killed, the next `gg sync` or `gg pull` removes that folder and clones again.  When something else appears in the project's place while `gg` is cloning, it stays, and the project counts as failed.
+This lists the remote URL to use for the initial git clone.  `gg` clones to a temporary folder next to the project's folder, named `.gg-clone.` with random letters, and moves the project to its place when the clone is complete.  If `gg` is killed, the next `gg sync` or `gg pull` removes that folder and clones again.  For an empty folder that exists already, the temporary folder is inside it.  When something else appears in the project's place while `gg` is cloning, it stays, and the project counts as failed.
 
 Examples:
 
@@ -51,7 +51,7 @@ Examples:
 
 The remote must not start with `-`, because git would read it as an option, or with `ext::` or `fd::`.  Git's `ext::` remote helper, which runs commands, is also turned off when `gg` updates a repository or its submodules (this needs git 2.12 or newer).
 
-The address is only used to clone the project.  When you change it, `gg status` shows which checkouts still use another address and how to change them.  It is enough when one of the checkout's remotes has the address, so your own fork can be `origin`.  A `.git` at the end and your own user name make no difference.  Passwords and tokens in addresses are shown as `HIDDEN`.
+The address is only used to clone the project.  When you change it, `gg status` shows which checkouts still use another address and how to change them.  It is enough when one of the checkout's remotes has the address, so your own fork can be `origin`.  A `.git` at the end and your own user name make no difference.  Passwords and tokens in addresses are shown as `HIDDEN`, and so is a user name in a web address, because it can be a token.
 
 
 ### `path`
@@ -65,11 +65,11 @@ The path is the destination directory where the repository should be checked out
 * Paths that start with `-`, or contain a backslash, a colon or a control character.
 * Paths with a part that Windows reads as another name: only dots and spaces, such as `...`, and short names such as `git~1`.
 
-A project may be inside the folder of another project, in any order in the manifest: the outer one is always cloned and updated first.  When the filter for tags leaves the outer one out and it is not there yet, the inner one is not cloned.  Two projects can not have the same path; `gg` refuses both, unless the filter leaves one of them out.
+A project may be inside the folder of another project, in any order in the manifest: the outer one is always cloned and updated first.  When the filter for tags leaves the outer one out and it is not there yet, the inner one is not cloned.  A project without a `remote` only names a folder, so projects inside it do not wait for it.  Two projects can not have the same path; `gg` refuses both, unless the filter leaves one of them out.
 
 Git sees the inner project as a new folder in the outer one, so `gg status` shows the outer one as dirty.  To hide it, add the folder to `.git/info/exclude` in the outer project, such as `/plugins/mine/`, or to its `.gitignore` for everyone.
 
-If the folder exists and is empty, the project is cloned there.  If it has files and is not a git repository, `gg` leaves it alone and counts it as failed.
+If the folder exists and is empty, the project is cloned into it and the folder keeps its permissions.  If it has files and is not a git repository, `gg` leaves it alone and counts it as failed.
 
 Examples:
 
