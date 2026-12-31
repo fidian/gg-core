@@ -163,6 +163,47 @@ test_syncStopsDuringOtherOperations() {
     checkSyncStopsDuring "git am" rebase-apply git am "$T"/patches/*
     (cd alpha && git am --abort)
     checkSyncStopsDuring rebase rebase-merge git rebase -m other
+    (cd alpha && git rebase --abort)
+    # Before git 2.26 this was the default.
+    checkSyncStopsDuring rebase rebase-apply git -c rebase.backend=apply rebase other
+}
+
+# Not knowing what is in progress is not the same as nothing.
+test_syncStopsWhenOperationIsUnknown() {
+    syncedGroup alpha
+    commitIn alpha file mine
+    pushToRemote alpha file theirs
+    before=$(cd alpha && git rev-parse HEAD)
+    gitShim 'case "$*" in *"rev-parse --git-dir"*) exit 1;; esac'
+    PATH="$T/bin:$PATH" run gg sync
+    assertEquals 3 "$result" "$output"
+    assertEquals "$before" "$(cd alpha && git rev-parse HEAD)"
+    # The same after a rebase that failed.
+    gitShim "case \"\$*\" in *'rebase refs/'*) touch '$T/rebased';; *'rev-parse --git-dir'*) [ ! -e '$T/rebased' ] || exit 1;; esac"
+    PATH="$T/bin:$PATH" run gg sync
+    assertNotContains "$output" "standard merge"
+    [[ -e alpha/.git/rebase-merge || -e alpha/.git/rebase-apply ]] || fail "the rebase was stopped"
+}
+
+# Bug: when another gg or the user started a rebase right before, sync
+# stopped it.
+test_syncKeepsRebaseOfOthers() {
+    syncedGroup alpha
+    (cd alpha && git checkout -q -b other)
+    commitIn alpha file other
+    (cd alpha && git checkout -q master)
+    commitIn alpha file mine
+    pushToRemote alpha new theirs
+    # Another rebase starts, and stops with a conflict.
+    gitShim "case \"\$*\" in *'rebase refs/'*) (unset GIT_REFLOG_ACTION; $(command -v git) rebase other > /dev/null 2>&1);; esac"
+    PATH="$T/bin:$PATH" run gg sync
+    assertEquals 1 "$result" "$output"
+    assertContains "$output" "Something else started in this repository at the same time."
+    [[ -e alpha/.git/rebase-merge || -e alpha/.git/rebase-apply ]] || fail "the rebase was stopped"
+    assertNotContains "$output" "standard merge"
+    (cd alpha && git rebase --abort)
+    run gg sync
+    assertEquals 0 "$result" "$output"
 }
 
 # Bug: with a merge that was resolved but not committed, git switches the
@@ -284,13 +325,20 @@ test_syncMissingUpstreamBranch() {
     run gg sync
     assertEquals 1 "$result" "$output"
     assertContains "$output" "The branch 'gone' was not found on the remote 'origin'."
-    assertContains "$output" "git push -u origin HEAD"
+    assertContains "$output" "git -C $PWD/alpha push -u origin HEAD"
     assertNotContains "$output" "Resolve merge conflicts"
     # Without a commit there is nothing to push.
     (cd alpha && git checkout -q --orphan empty && git rm -q -rf . && git config branch.empty.remote origin && git config branch.empty.merge refs/heads/gone)
     run gg sync
     assertEquals 1 "$result" "$output"
     assertContains "$output" "Check out one of the remote's branches."
+    # The remote of a branch can be an address.
+    (cd alpha && git checkout -q -f topic && git config branch.topic.remote ext::https://me:S3CRET@h/x)
+    gitShim 'case "$*" in *fetch*) exit 0;; esac'
+    PATH="$T/bin:$PATH" run gg sync
+    assertEquals 1 "$result" "$output"
+    assertContains "$output" "was not found on the remote 'ext::https://HIDDEN@h/x'."
+    assertNotContains "$output" CRET
 }
 
 # Bug: sync said that the remote doesn't have a branch that it does have.
@@ -311,7 +359,7 @@ test_syncBranchThatIsNotFetched() {
     assertNotContains "$output" "was not found"
     assertNotContains "$output" "git push"
     # The command works as it is shown.
-    (cd alpha && eval "$(printf '%s\n' "$output" | sed -n 's/^To fetch it: *//p')")
+    eval "$(printf '%s\n' "$output" | sed -n 's/^To fetch it: *//p')"
     run gg sync
     assertEquals 0 "$result" "$output"
 }
@@ -408,7 +456,7 @@ test_syncKeepsCommitsInSubmodule() {
     # The project itself was updated.
     assertEquals "update submodule" "$(cd alpha && git log -1 --format=%s)"
     # With a branch the commit is safe.
-    git -C "alpha/sub module" branch keep
+    eval "$(printf '%s\n' "$output" | sed -n 's/^  \(git .*\)NAME$/\1keep/p')" 2> /dev/null
     run gg sync
     assertEquals 0 "$result" "$output"
     assertEquals two "$(cat "alpha/sub module/file")"
@@ -482,6 +530,7 @@ test_syncWithSeparatePushRemote() {
     pushToRemote alpha file theirs
     run gg sync
     assertEquals 1 "$result" "$output"
+    assertNotContains "$(remoteLog fork)" "change file"
     (cd alpha && echo both > file && git commit -q -am resolved)
     run gg sync
     assertEquals 0 "$result" "$output"
@@ -506,6 +555,7 @@ test_syncUpdatesNestedSubmodules() {
     run gg sync
     assertEquals 1 "$result" "$output"
     assertContains "$output" "commits that are not on any branch"
+    assertContains "$output"$'\n' "  lib/deep"$'\n'
     assertExists alpha/lib/deep/work
 }
 

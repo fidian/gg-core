@@ -1268,10 +1268,18 @@ test_statusHidesSecretsInRemotes() {
     assertContains "$output" "instead of 'https://HIDDEN@h/new'"
     assertNotContains "$output" CRET
     assertNotContains "$output" "set-url"
-    # A user name in the manifest is for everyone.
-    statusWithRemotes https://bob@h/new https://h/old
-    assertContains "$output" "remote set-url origin https://bob@h/new"
+    # A user name alone can be a token.
+    statusWithRemotes https://S3CRET@h/new https://h/old
+    assertContains "$output" "instead of 'https://HIDDEN@h/new'"
+    assertNotContains "$output" CRET
+    assertNotContains "$output" "set-url"
+    statusWithRemotes ssh://git@h/new https://h/old
+    assertContains "$output" "remote set-url origin ssh://git@h/new"
     assertNotContains "$output" HIDDEN
+
+    statusWithRemotes ext::https://me:S3CRET@h/x https://h/old
+    assertContains "$output" "The remote in the manifest is unsafe: ext::https://HIDDEN@h/x"
+    assertNotContains "$output" CRET
 
     # The manifest's address is also shown when it is refused.
     for address in "ext::sh -c x" --upload-pack=x FD::3; do
@@ -1301,6 +1309,41 @@ test_statusCountsCommitsForPushRemote() {
     pushToRemote alpha remote 1
     (cd alpha && git fetch -q origin)
     assertContains "$(gg status)"$'\n' "*** alpha: clean, 1 commit to push, 1 to pull"$'\n'
+}
+
+# Bug: with git's default settings and a fork, commits that were pushed
+# counted. status and sync have to agree.
+test_statusAndSyncAgreeAboutFork() {
+    local setting
+
+    syncedGroup alpha
+    git clone -q --bare "$T/remotes/alpha.git" "$T/remotes/fork.git"
+    (cd alpha && git remote add fork "$T/remotes/fork.git" && git fetch -q fork)
+    commitIn alpha one 1
+
+    # The more specific setting wins.
+    for setting in remote.pushDefault branch.master.pushRemote; do
+        (cd alpha && git config remote.pushDefault origin && git config "$setting" fork)
+        assertContains "$(gg status)"$'\n' "*** alpha: clean, 1 commit to push"$'\n'
+        (cd alpha && git push -q fork master 2> /dev/null)
+        assertContains "$(gg status)"$'\n' "*** alpha: clean"$'\n'
+        run gg sync
+        assertEquals 0 "$result" "$output"
+        assertNotContains "$output" "Everything up-to-date"
+        (cd alpha && git push -q -f fork origin/master:master 2> /dev/null)
+    done
+
+    # Commits of others that the fork does not have are not the user's.
+    (cd alpha && git reset -q --hard origin/master)
+
+    for setting in current simple; do
+        git config --global push.default "$setting"
+        pushToRemote alpha remote "$setting"
+        run gg sync
+        assertEquals 0 "$result" "$output"
+        assertNotContains "$output" "fork.git"
+        assertContains "$(gg status)"$'\n' "*** alpha: clean"$'\n'
+    done
 }
 
 # Bug: "gg sync --help" synchronized and pushed.
@@ -1340,9 +1383,16 @@ test_pullEmptyProject() {
     run gg pull
     assertEquals 0 "$result" "$output"
     assertContains "$output" "The remote repository is empty."
+    # Without a setting, git uses "origin".
+    (cd alpha && git config --remove-section branch.master)
+    run gg pull
+    assertEquals 0 "$result" "$output"
+    assertContains "$output" "The remote repository is empty."
     git clone -q "$T/remotes/alpha.git" "$T/first" 2> /dev/null
     commitIn "$T/first" file one
     (cd "$T/first" && git push -q origin master 2> /dev/null)
+    assertNotContains "$(gg pull 2>&1)" "is empty"
+    (cd alpha && git config branch.master.remote origin && git config branch.master.merge refs/heads/master)
     run gg pull
     assertEquals 0 "$result" "$output"
     assertEquals one "$(cat alpha/file)"

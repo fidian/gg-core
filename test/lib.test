@@ -407,6 +407,9 @@ test_statusReplacesControlCharacters() {
     text=$'a\302\233b \303\202 \302\251 \342\202\254 \343\201\202'
     assertEquals $'a?b \303\202 \302\251 \342\202\254 \343\201\202' "$(LC_ALL=C safeText "$text")"
     assertEquals $'a?b \303\202 \302\251 \342\202\254 \343\201\202' "$(safeText "$text")"
+    # Bash compares characters in this one, if the computer has it.
+    utf8=$(locale -a 2> /dev/null | grep -i -m 1 'utf-*8') || utf8=C
+    assertEquals $'a?b \303\202 \302\251 \342\202\254 \343\201\202' "$(LC_ALL=$utf8 bash -c '. "$1"; safeText "$2"' sh "$GG_CORE_DIR/lib/status" "$text")"
 }
 
 test_projectIsMissing() {
@@ -541,14 +544,14 @@ test_remoteWithoutSecrets() {
     assertEquals "ssh://HIDDEN@h/a" "$(remoteWithoutSecrets ssh://me:secret@h/a)"
     assertEquals "https://h/a?HIDDEN" "$(remoteWithoutSecrets "https://h/a?token=secret")"
 
-    assertEquals "https://HIDDEN@h/a" "$(remoteWithoutSecrets https://me:se/cr@et@h/a manifest)"
+    assertEquals "https://HIDDEN@h/a" "$(remoteWithoutSecrets https://me:se/cr@et@h/a)"
     assertEquals "HTTPS://HIDDEN@h/a" "$(remoteWithoutSecrets HTTPS://token@h/a)"
     assertEquals "https://h/a#HIDDEN" "$(remoteWithoutSecrets "https://h/a#secret?x")"
     assertEquals "a::b::https://HIDDEN@h/a" "$(remoteWithoutSecrets "a::b::https://token@h/a")"
     assertEquals "a::HIDDEN@h:a" "$(remoteWithoutSecrets "a::me:secret@h:a")"
-    assertEquals "https://token@h/a" "$(remoteWithoutSecrets https://token@h/a manifest)"
+    assertEquals "https://HIDDEN@h/a" "$(remoteWithoutSecrets https://me@x/y@h/a)"
 
-    for address in ssh://git@h/a git@h:a /srv/a@b:c@d ../a a::b https://h:80/a; do
+    for address in ssh://git@h/a ssh://git@h/@scope/a https://h.example/@scope/e.git git@h:@scope/a git@h:a /srv/a@b:c@d ../a a::b https://h:80/a; do
         assertEquals "$address" "$(remoteWithoutSecrets "$address")"
     done
 }

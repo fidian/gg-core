@@ -33,7 +33,7 @@ remoteIsLocal() {
 #
 # Returns 0 when both are the same.
 remoteIsSame() {
-    if [[ "$(remoteSimplify "$1")" == "$(remoteSimplify "$2")" ]]; then
+    if [[ "$1" == "$2" || "$(remoteSimplify "$1")" == "$(remoteSimplify "$2")" ]]; then
         return 0
     fi
 
@@ -93,11 +93,12 @@ remoteSimplify() {
 # Writes the address of a remote with "HIDDEN" in place of anything that may be
 # a password or token, to show it. It rather hides too much.
 #
+# In web addresses, a user name without a password can be a token. For others,
+# such as git@example.com:project, it is only a name.
+#
 # $1 - Address of the remote.
-# $2 - "manifest" when the address is from the manifest. There, a user name
-#      without a password is for everyone. Elsewhere it can be a token.
 remoteWithoutSecrets() {
-    local address helper scheme user
+    local address helper host scheme shown
 
     address=$1
 
@@ -120,19 +121,21 @@ remoteWithoutSecrets() {
         address=${address#*://}
     fi
 
-    # Up to the last "@", because a password may have an "@" or "/" in it.
-    if [[ "$address" == *@* ]]; then
-        user=${address%@*}
+    # Up to the last "@", because a password may have an "@" or "/" in it. A
+    # secret starts before the first "/", so without a ":" or "@" there, an "@"
+    # is only part of the path.
+    host=${address%%/*}
 
-        if [[ "$user" == *[:/?#]* ]] || [[ "${2-}" != manifest && "$scheme" == [hH][tT][tT][pP]* ]]; then
+    if [[ "$address" == *@* ]]; then
+        if [[ "${host%%@*}" == *:* ]] || [[ "$scheme" == [hH][tT][tT][pP]* && "$host" == *@* ]]; then
             address=HIDDEN@${address##*@}
         fi
     fi
 
     # Such as "?access_token=..." or "#...".
     if [[ "$address" == *[?#]* ]]; then
-        user=${address%%[?#]*}
-        address=$user${address:${#user}:1}HIDDEN
+        shown=${address%%[?#]*}
+        address=$shown${address:${#shown}:1}HIDDEN
     fi
 
     printf '%s\n' "$helper$scheme$address"

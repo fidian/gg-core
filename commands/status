@@ -110,7 +110,7 @@ cmdStatusCommits() {
     fi
 
     pull=$(git rev-list --count 'HEAD..@{upstream}' -- 2> /dev/null) || return 0
-    push=$(projectCountPush) || return 0
+    push=$(projectCountPush "${branch#refs/heads/}") || return 0
 
     if [[ "$push" -gt 0 ]]; then
         printf ', %s to push' "$(cmdStatusCount "$push")"
@@ -153,7 +153,7 @@ cmdStatusRemote() {
     desired=$(getProjectConfig "$1" remote)
 
     if ! remoteIsSafe "$desired"; then
-        safeText "The remote in the manifest is unsafe: $(remoteWithoutSecrets "$desired" manifest)"
+        safeText "The remote in the manifest is unsafe: $(remoteWithoutSecrets "$desired")"
 
         return 0
     fi
@@ -169,6 +169,11 @@ cmdStatusRemote() {
         desired=$2/$desired
     fi
 
+    # Usually this is all, so do not start git for the other remotes.
+    if remoteIsSame "$desired" "$actual"; then
+        return 0
+    fi
+
     while IFS= read -r name; do
         address=$(git config "remote.$name.url") || continue
 
@@ -178,12 +183,12 @@ cmdStatusRemote() {
     done <<< "$(git remote)"
 
     shownActual=$(remoteWithoutSecrets "$actual")
-    shownDesired=$(remoteWithoutSecrets "$desired" manifest)
+    shownDesired=$(remoteWithoutSecrets "$desired")
     safeText "The remote is '$shownActual' instead of '$shownDesired'"
 
     # A command with "HIDDEN" in it would not work.
     if [[ "$shownActual" == "$actual" && "$shownDesired" == "$desired" ]]; then
-        safeText "To change it:  git -C $(printf '%q' "$PWD") remote set-url origin $(printf '%q' "$desired")"
+        echo "To change it:  $(projectCommand remote set-url origin "$desired")"
     else
         echo "To change it, set the remote 'origin' to the address in the manifest."
     fi

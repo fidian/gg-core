@@ -13,17 +13,33 @@ projectGit() {
 }
 
 
-# Counts the commits that "git push" would push, in the current folder. This
+# Counts the user's commits that are not pushed yet, in the current folder:
+# those that are neither in the upstream branch nor where "git push" would push
+# to. "gg status" shows this number and "gg sync" pushes when it is not 0. This
 # does not use the network.
 #
 # "@{push}" is where "git push" would push to, which can be another remote than
-# the one of the upstream branch. It fails with an old git or when that branch
-# does not exist yet; then this uses the upstream branch.
+# the one of the upstream branch, such as a fork. It fails with an old git, when
+# that branch does not exist yet, and with the default settings for any other
+# remote. For the last one, this looks for the branch of the same name there.
+#
+# $1 - Current branch, without "refs/heads/".
 #
 # Writes the number. Returns git's return code when there is no upstream.
 projectCountPush() {
-    git rev-list --count '@{push}..HEAD' -- 2> /dev/null ||
-        git rev-list --count '@{upstream}..HEAD' --
+    local remote
+
+    if git rev-list --count HEAD '^@{upstream}' '^@{push}' -- 2> /dev/null; then
+        return 0
+    fi
+
+    remote=$(git config "branch.$1.pushRemote") || remote=$(git config remote.pushDefault) || remote=
+
+    if [[ -n "$remote" ]] && git rev-parse -q --verify "refs/remotes/$remote/$1" > /dev/null; then
+        git rev-list --count HEAD '^@{upstream}' "^refs/remotes/$remote/$1" --
+    else
+        git rev-list --count HEAD '^@{upstream}' --
+    fi
 }
 
 
@@ -35,8 +51,20 @@ projectCountPush() {
 # $2 - Current commit, or empty when there is none.
 #
 # Returns 0 when both are empty, 1 otherwise.
-projectIsEmpty() {
+projectReportEmpty() {
     [[ -z "$2" && -z "$(git for-each-ref --count=1 "refs/remotes/$1/")" ]] || return 1
 
     echo "Nothing to synchronize yet.  The remote repository is empty."
+}
+
+
+# Writes a git command for the user, for the project in the current folder. It
+# works from any folder.
+#
+# $@ - Arguments for git.
+projectCommand() {
+    local command
+
+    printf -v command ' %q' git -C "$PWD" "$@"
+    safeText "${command# }"
 }

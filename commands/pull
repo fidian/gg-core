@@ -47,7 +47,7 @@ cmdPullEach() {
             remote=$(git config "branch.${branch#refs/heads/}.remote") || remote=origin
             projectGit fetch || return
 
-            if projectIsEmpty "$remote" ""; then
+            if projectReportEmpty "$remote" ""; then
                 return 0
             fi
         fi

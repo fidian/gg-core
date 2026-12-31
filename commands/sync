@@ -96,7 +96,7 @@ EOF
         head=$(git rev-parse -q --verify HEAD) || head=
         upstream=$(git rev-parse -q --verify --symbolic-full-name '@{upstream}' 2> /dev/null) || upstream=
 
-        if projectIsEmpty "$remote" "$head"; then
+        if projectReportEmpty "$remote" "$head"; then
             return 0
         fi
 
@@ -127,7 +127,7 @@ EOF
             if [[ "$remote" == . ]]; then
                 echo "This branch tracks the local branch '${upstream#refs/heads/}', so nothing is pushed."
             else
-                cmdSyncPush || result=1
+                cmdSyncPush "$branch" || result=1
             fi
         fi
 
@@ -161,7 +161,7 @@ cmdSyncNoUpstream() {
         git config "remote.$2.url" > /dev/null; then
         # Such as after "git clone --single-branch". It may well exist.
         echo "The branch '$remoteBranch' of the remote '$2' is not fetched, because the fetch settings leave it out."
-        safeText "To fetch it:  git remote set-branches --add $(printf '%q %q' "$2" "$remoteBranch")"
+        echo "To fetch it:  $(projectCommand remote set-branches --add "$2" "$remoteBranch")"
 
         return 1
     else
@@ -169,7 +169,7 @@ cmdSyncNoUpstream() {
     fi
 
     if [[ -n "$3" ]]; then
-        echo "To push this branch:  git push -u origin HEAD"
+        echo "To push this branch:  $(projectCommand push -u origin HEAD)"
     else
         echo "Check out one of the remote's branches."
     fi
@@ -187,23 +187,34 @@ cmdSyncNoUpstream() {
 # Returns 0 on success.  When there are merge conflicts, they stay for the
 # user to resolve and this returns 2.  Returns 1 for other problems.
 cmdSyncCombine() {
-    local upstream
+    local mark operation upstream
 
     if [[ -n "$(git rev-list -n 1 --merges "$1..HEAD" --)" ]]; then
         echo "Found local merge commits.  Merging, because a rebase would remove them."
     else
-        if projectGit rebase "$1"; then
+        # git writes this in the reflog when it starts the rebase.
+        mark="gg sync $$"
+
+        if GIT_REFLOG_ACTION=$mark projectGit rebase "$1"; then
             return 0
         fi
 
-        echo "Rebase failed.  Falling back to a standard merge."
-
         # The rebase may have stopped before it started, such as when files
-        # have changes.  There was none before (see projectOperation), so one
-        # that is in progress now is from the line above.
-        if [[ -n "$(projectOperation)" ]]; then
+        # have changes, or because the user or another gg just started one.
+        # That one must go on.
+        operation=$(projectOperation) || return 1
+
+        if [[ -n "$operation" ]]; then
+            if [[ "$(git log -g -n 1 --format=%gs HEAD --)" != "$mark"[\ :]* ]]; then
+                echo "Something else started in this repository at the same time.  Sync again when it is finished."
+
+                return 1
+            fi
+
             git rebase --abort || return 1
         fi
+
+        echo "Rebase failed.  Falling back to a standard merge."
     fi
 
     # git writes the name in the commit message, so use the short one, such as
@@ -234,11 +245,13 @@ cmdSyncCombine() {
 # Attempts to be intelligent about this and will only push if there are
 # commits locally that do not exist in the remote.
 #
+# $1 - Current branch.
+#
 # Returns git's return code, or 0 when there is nothing to push.
 cmdSyncPush() {
     local commits
 
-    commits=$(projectCountPush) || return
+    commits=$(projectCountPush "$1") || return
 
     if [[ "$commits" -gt 0 ]]; then
         projectGit push
@@ -276,7 +289,8 @@ cmdSyncCheckSubmodules() {
             safeText "  $path"
         done <<< "$lost"
 
-        echo "Create a branch there (git checkout -b NAME), then sync again."
+        echo "Create a branch in each of them, then sync again.  For the first one:"
+        echo "  $(cd "./${lost%%$'\n'*}" 2> /dev/null && projectCommand checkout -b NAME)"
 
         return 1
     fi

@@ -47,8 +47,7 @@ cmdCheckout() {
 # repository has no commits, or there was no branch specified and the default
 # is empty. Returns 1 when the path or the default branch is unsafe, the
 # folder is not a git repository or something such as a merge is in progress.
-# Returns git's return code when the
-# repository does not have the branch.
+# Returns git's return code when the repository does not have the branch.
 cmdCheckoutEach() {
     local currentBranch currentRef branch operation path project
 
