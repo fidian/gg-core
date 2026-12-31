@@ -1,48 +1,78 @@
 #!/usr/bin/env bash
-# Load the manifest file by sourcing it. Also loads configuration from
-# a home directory and the project's folder.
+# Reads the manifest and the configuration files. They are data and never run
+# as code.
 #
-# Configuration is loaded from ~/.ggconfig and .gg/config in the project's
-# folder. Global configuration is overridden by project-specific config.
+# Configuration is loaded from ~/.ggconfig and .gg/config in the group's
+# folder. Global configuration is overridden by group-specific config.
 #
-# Returns 1 when there is no file, otherwise returns the return code generated
-# by the manifest script.
+# When the manifest is missing, only gg's own repositories are listed in
+# gg_manifest, so "gg sync" and "gg pull" can still get a fixed manifest or
+# gg-core. projectForEach reports it.
+#
+# Returns nothing.
 manifestLoad() {
-    local config file manifest
+    local config contents file
 
     config=""
-    manifest="${metaDir-}/manifest/manifest.ini"
-
-    if [[ ! -f "$manifest" ]]; then
-        cat >&2 <<EOF
-Manifest file is missing.
-
-Expected one at $manifest
-EOF
-        return 1
-    fi
+    contents=""
 
     for file in ~/.ggconfig "${metaDir-}/config"; do
         if [[ -f "$file" ]]; then
-            config="${config}"$'\n'"$(cat "$file")"
+            # "[]" goes back to the root section, so a section in the first
+            # file does not hide the settings in the second.
+            config="$config"$'\n[]\n'"$(readTextFile "$file")"
         fi
     done
 
     configParse "$config"
-    manifestParse "[.gg/gg-core]
-path=.gg/gg-core
+    gg_manifestFile="${metaDir-}/manifest/manifest.ini"
 
-[.gg/manifest]
-path=.gg/manifest
+    if [[ -f "$gg_manifestFile" ]]; then
+        contents=$(readTextFile "$gg_manifestFile")
+    fi
 
-$(cat "$manifest")"
+    manifestParse "$contents"
+    gg_manifest=(.gg/gg-core .gg/manifest ${gg_manifest[@]+"${gg_manifest[@]}"})
+}
+
+
+# Reports a missing manifest.
+#
+# Returns 1 when the manifest file is missing.
+manifestCheck() {
+    if [[ -z "${gg_manifestFile-}" || -f "$gg_manifestFile" ]]; then
+        return 0
+    fi
+
+    # programName comes from the gg loader.
+    # shellcheck disable=SC2154
+    cat >&2 <<EOF
+Manifest file is missing.
+
+Expected one at $gg_manifestFile
+Make sure that the manifest's repository has it, then run: $programName sync
+EOF
+    return 1
+}
+
+
+# Writes a file without the UTF-8 byte order mark that some Windows editors
+# add. It would become part of the first line.
+#
+# $1 - File name.
+readTextFile() {
+    local contents
+
+    contents=$(cat "$1")
+    printf '%s\n' "${contents#$'\357\273\277'}"
 }
 
 
 # Parses a manifest into the gg_manifest_ini INI prefix and lists its
 # sections, the projects, in gg_manifest. Names keep their case, so "[App]"
 # and "[app]" are two projects. A section that is listed twice is one
-# project. Keys before the first section are not a project.
+# project. Keys before the first section are not a project. Sections with the
+# names of gg's own repositories are ignored.
 #
 # $1 - Manifest contents.
 #
@@ -57,7 +87,7 @@ manifestParse() {
     i=0
 
     while [[ "$i" -lt "${#sections[@]}" ]]; do
-        if [[ -n "${sections[i]}" ]]; then
+        if [[ -n "${sections[i]}" ]] && ! projectIsTool "${sections[i]}"; then
             gg_manifest[${#gg_manifest[@]}]=${sections[i]}
         fi
 

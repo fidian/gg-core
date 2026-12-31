@@ -73,7 +73,8 @@ test_projectPathIsSafeRejects() {
     loadCoreLibraries
 
     for path in "" /etc /tmp/x .. ../x a/../../x a/.. -x --upload-pack .git a/.git/hooks a/.GIT "a\\b" C:/x c:x .gg .gg/x .gg/gg-core $'a\n../b' \
-        ./.gg/x a//.gg .GG/x a/.Gg/b ./.gg/gg-core .git. ".gg " "a/.git. ." . ./ .// a/./.git; do
+        ./.gg/x a//.gg .GG/x a/.Gg/b ./.gg/gg-core .git. ".gg " "a/.git. ." . ./ .// a/./.git \
+        ".. " "a/. ./b" ... "a/.../b" " " a:b "a/.git::x" GIT~1 a/git~2/hooks gg~1 "a/GG~1 " $'a\033[2J'; do
         if projectPathIsSafe proj "$path"; then
             fail "should reject: $path"
         fi
@@ -130,9 +131,13 @@ test_projectFilterSetsAndTags() {
     projectFilter a || fail "projects includes projects"
     projectForEachSet=tools
     projectFilter .gg/manifest || fail "tools includes tools"
+    GG_FILTER_TAGS=x
+    projectFilter .gg/manifest || fail "the tag filter does not apply to tools"
+    unset GG_FILTER_TAGS
     projectFilter a && fail "tools excludes projects"
     unset projectForEachSet
     GG_FILTER_TAGS="blue,yellow"
+    projectFilter .gg/manifest && fail "a filter leaves out tools for status and run"
     projectFilter a || fail "a has blue"
     projectFilter b && fail "b has no matching tag"
     projectFilter c && fail "c has no tags"
@@ -340,6 +345,9 @@ test_parallelJobs() {
     assertEquals 8 "$(parallelJobs)"
     GG_PARALLEL_JOBS=auto
     assertEquals "" "$(parallelJobs)"
+    # Set but empty is not a number. It does not mean the default.
+    GG_PARALLEL_JOBS=
+    assertEquals 1 "$(parallelJobs 2> /dev/null)"
 }
 
 # Bug: the job limit was compared with -lt, which evaluates the value as an
@@ -365,4 +373,86 @@ test_projectBranchIsSafe() {
     projectBranchIsSafe "-b" && fail "option"
     projectBranchIsSafe "--orphan=x" && fail "long option"
     true
+}
+
+# Reading the path's parts must not change IFS for the caller.
+test_projectPathKeepsIfs() {
+    loadCoreLibraries
+    IFS=,
+    projectPathIsSafe proj a/b
+    projectPathClean a/b > /dev/null
+    assertEquals "," "$IFS"
+}
+
+test_projectPathClean() {
+    loadCoreLibraries
+    assertEquals "a/b/" "$(projectPathClean ./a//./b)"
+    assertEquals "a b/" "$(projectPathClean "a b/")"
+    assertEquals "" "$(projectPathClean "")"
+    assertEquals "" "$(projectPathClean ./)"
+}
+
+test_failureStatus() {
+    loadCoreLibraries
+    assertEquals 0 "$(failureStatus 0)"
+    assertEquals 254 "$(failureStatus 254)"
+    assertEquals 254 "$(failureStatus 256)"
+}
+
+test_statusReplacesControlCharacters() {
+    loadCoreLibraries
+    assertEquals "*** a?[2J b?" "$(status $'a\033[2J' $'b\n')"
+    assertEquals "*** ünï" "$(status ünï)"
+}
+
+# Failures in gg's own repositories and in projects are added, at most 254.
+test_projectForEachToolsFirstAddsFailures() {
+    loadCoreLibraries
+    reloadCore() {
+        true
+    }
+    projectForEach() {
+        [[ "$projectForEachSet" != tools ]] || return "$tools"
+        return "$projects"
+    }
+    tools=1
+    projects=2
+    run projectForEachToolsFirst x
+    assertEquals 3 "$result"
+    tools=2
+    projects=254
+    run projectForEachToolsFirst x
+    assertEquals 254 "$result"
+}
+
+# Projects inside other projects wait for them, in any order in the manifest.
+# "a-b" sorts between "a" and "a/b", but it is not inside "a".
+test_projectForEachRunsParentsFirst() {
+    loadCoreLibraries
+    manifestParse $'[deep]\npath=a/b/c/d\n[child]\npath=./a//b\n[beside]\npath=a-b\n[parent]\npath=a/\n[none]\nk=1'
+    eachCommand() {
+        [[ "$1" != parent ]] || sleep 1
+        echo "$1 in [$projectParentPath]" >> "$T/out"
+    }
+    GG_PARALLEL_JOBS=5
+    projectForEachSet=projects
+    run projectForEach eachCommand
+    assertEquals 0 "$result" "$output"
+    assertEquals "parent in [],child in [a/],deep in [a/b/]" "$(sed -n '3,$p' "$T/out" | tr '\n' , | sed 's/,$//')"
+}
+
+test_projectForEachRefusesSamePath() {
+    loadCoreLibraries
+    manifestParse $'[one]\npath=same/x\n[other]\npath=other\n[two]\npath=./same//x/\n[three]\npath=same/x'
+    eachCommand() {
+        echo "ran $1"
+    }
+    projectForEachSet=projects
+    run projectForEach eachCommand
+    assertEquals 3 "$result" "$output"
+    assertContains "$output" "ran other"
+    assertContains "$output" "*** Refusing two because one has the same path"
+    assertNotContains "$output" "ran one"
+    assertNotContains "$output" "ran two"
+    assertNotContains "$output" "ran three"
 }

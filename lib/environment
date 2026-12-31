@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# With CDPATH, "cd folder" may go somewhere else. The git variables point git
+# at one fixed repository (git sets them for hooks and aliases), so every
+# command would change that one instead of the group's repositories. The gg
+# loader does this too since 1.1.0; this protects groups with an older loader.
+unset CDPATH GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
+    GIT_COMMON_DIR GIT_PREFIX GIT_NAMESPACE GIT_ALTERNATE_OBJECT_DIRECTORIES

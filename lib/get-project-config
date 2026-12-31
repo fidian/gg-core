@@ -2,12 +2,23 @@
 # Gets config values for a project. Defaults to the "default" list if there is
 # no setting. When a key is listed more than once, the last value wins.
 #
+# gg's own repositories only have a path. Nothing in the manifest, not even
+# its "default" section, changes them.
+#
 # $1 - Project name.
 # $2 - Config key.
 #
 # Writes out the value to stdout.
 getProjectConfig() {
     local value
+
+    if projectIsTool "$1"; then
+        if [[ "$2" == path ]]; then
+            echo "$1"
+        fi
+
+        return 0
+    fi
 
     ini::getLast value gg_manifest_ini "$1" "$2"
 

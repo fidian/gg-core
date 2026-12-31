@@ -11,29 +11,9 @@ EOF
 
 # Pull in changes for all projects.
 #
-# The manifest and gg-core are pulled first and then loaded again, so new
-# projects and new commands are used right away (gg-core issue #1).
-#
 # Returns the number of failed projects (at most 254).
-#
-# projectForEachSet is read by projectFilter (Bash variables are dynamically
-# scoped), which ShellCheck cannot see.
-# shellcheck disable=SC2034
 cmdPull() {
-    local failures projectForEachSet
-
-    failures=0
-    projectForEachSet=tools
-    projectForEach cmdPullEach || failures=$?
-    reloadCore
-    projectForEachSet=projects
-    projectForEach cmdPullEach || failures=$((failures + $?))
-
-    if [[ "$failures" -gt 254 ]]; then
-        failures=254
-    fi
-
-    return "$failures"
+    projectForEachToolsFirst cmdPullEach
 }
 
 
@@ -43,37 +23,20 @@ cmdPull() {
 #
 # $1 - Project identifier.
 #
-# Returns true on success, no path, or no remote (none of those are errors
-# that should skip all future work).  Returns 1 when the path, remote or
-# branch is unsafe.  Otherwise this returns git's return code.
+# Returns 0 on success, no path, or no remote. Otherwise this returns the
+# return code of projectCloneMissing, projectEnter or git.
 cmdPullEach() {
-    local path remote
+    local cloned path
 
-    path="$(getProjectPath "$1")" || return 1
+    projectCloneMissing "$1" || return
 
-    if [[ -z "$path" ]]; then
-        status "No path set for $1"
-
+    if [[ -z "$path" ]] || $cloned; then
         return 0
-    fi
-
-    if [[ ! -d "$path" ]]; then
-        remote="$(getProjectConfig "$1" remote)"
-
-        if [[ -z "$remote" ]]; then
-            status "No remote set for $1"
-
-            return 0
-        fi
-
-        projectClone "$1" "$path"
-
-        return
     fi
 
     status "Pulling $1"
     (
-        cd "$path" || return 1
-        git pull
+        projectEnter "$1" "$path" || return 1
+        projectGit pull
     )
 }

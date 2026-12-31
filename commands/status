@@ -19,12 +19,12 @@ cmdStatus() {
 #
 # $1 - Project identifier.
 #
-# Returns 1 when the project's path is unsafe, otherwise returns true.
+# Returns 1 when the project's path is unsafe, it is not a git repository or
+# git has an error, otherwise returns true.
 cmdStatusEach() {
-    local actualBranch desiredBranch path statusResult
+    local path
 
     path="$(getProjectPath "$1")" || return 1
-    desiredBranch="$(getProjectConfig "$1" branch)"
 
     if [[ -z "$path" ]]; then
         status "$1: No path set."
@@ -32,28 +32,52 @@ cmdStatusEach() {
         return 0
     fi
 
-    if [[ ! -d "$path" ]]; then
+    if projectIsMissing "$path"; then
         status "$1: Not checked out."
 
         return 0
     fi
 
-    statusResult=$(cd "$path" && git status)
+    (
+        projectEnter "$1" "$path" || return 1
+        cmdStatusShow "$1"
+    )
+}
 
-    # git 2.9 and 2.10:  nothing to commit, working tree clean
-    # git 1.7:  nothing to commit, working directory clean
-    if echo "$statusResult" | grep -q "^nothing to commit, working .* clean$"; then
+
+# Shows the status of the repository in the current folder.
+#
+# $1 - Project identifier.
+#
+# Returns 1 when git has an error, otherwise returns true.
+cmdStatusShow() {
+    local actualBranch changes desiredBranch
+
+    # Unlike the normal output, "--porcelain" is the same in every language
+    # and with any settings for colors and formats.
+    if ! changes=$(git status --porcelain); then
+        status "$1: git status failed."
+
+        return 1
+    fi
+
+    if [[ -z "$changes" ]]; then
         status "$1: clean"
     else
         status "$1: dirty"
-        echo "$statusResult"
+        git status || return 1
     fi
 
-    if [[ -n "$desiredBranch" ]]; then
-        actualBranch="$(cd "$path" && git branch | grep "^\\* " | cut -d " " -f 2-)"
+    desiredBranch="$(getProjectConfig "$1" branch)"
 
-        if [[ "$actualBranch" != "$desiredBranch" ]]; then
-            echo "On branch '$actualBranch' instead of '$desiredBranch'"
+    if [[ -n "$desiredBranch" ]]; then
+        actualBranch=$(git symbolic-ref -q HEAD) || actualBranch=
+        actualBranch=${actualBranch#refs/heads/}
+
+        if [[ -z "$actualBranch" ]]; then
+            safeText "Not on a branch instead of on '$desiredBranch'"
+        elif [[ "$actualBranch" != "$desiredBranch" ]]; then
+            safeText "On branch '$actualBranch' instead of '$desiredBranch'"
         fi
     fi
 }

@@ -200,7 +200,9 @@ test_manifestLoadReadsConfigFiles() {
 test_manifestLoadReportsMissingManifest() {
     loadCoreLibraries
     metaDir=$T/.gg
-    run manifestLoad
+    manifestLoad
+    assertEquals ".gg/gg-core .gg/manifest" "${gg_manifest[*]}"
+    run manifestCheck
     assertEquals 1 "$result"
     assertContains "$output" "Manifest file is missing"
 }
@@ -230,4 +232,51 @@ test_projectFilterConfigDocExample() {
     assertEquals "project1 project3" "$(picked yellow)"
     assertEquals "project1 project2 project3" "$(picked "green pink orange")"
     assertEquals "project3 project4" "$(picked black,purple)"
+}
+
+# Loads a manifest and config files like the loader does.
+#
+# $1 - Contents of manifest.ini.
+# $2 - Contents of ~/.ggconfig, optional.
+# $3 - Contents of .gg/config, optional.
+loadFiles() {
+    metaDir=$T/.gg
+    mkdir -p "$metaDir/manifest"
+    printf '%s\n' "$1" > "$metaDir/manifest/manifest.ini"
+    printf '%s\n' "${2-}" > "$HOME/.ggconfig"
+    printf '%s\n' "${3-}" > "$metaDir/config"
+    manifestLoad
+}
+
+# Some Windows editors start files with a byte order mark.
+test_manifestLoadIgnoresByteOrderMark() {
+    loadCoreLibraries
+    loadFiles $'\357\273\277[p]\npath=p' $'\357\273\277parallel.jobs=3' $'\357\273\277filter.tags=a'
+    assertEquals ".gg/gg-core .gg/manifest p" "${gg_manifest[*]}"
+    assertEquals "p" "$(getProjectConfig p path)"
+    assertEquals "3" "$(getConfig parallel.jobs)"
+    assertEquals "a" "$(getConfig filter.tags)"
+}
+
+# Bug: a section in ~/.ggconfig hid every setting in .gg/config.
+test_manifestLoadKeepsConfigFilesApart() {
+    loadCoreLibraries
+    loadFiles "" $'parallel.jobs=3\n[section]\nother=1' $'parallel.jobs=5\n[x]\nfilter.tags=no'
+    assertEquals "5" "$(getConfig parallel.jobs)"
+    assertEquals "none" "$(getConfig filter.tags none)"
+}
+
+# Bug: settings before the first section, the default section and a section
+# with the same name changed gg's own repositories.
+test_manifestCannotChangeOwnRepositories() {
+    loadCoreLibraries
+    loadFiles $'path=root\nbranch=root\n[default]\nbranch=main\ntags=a\n[.gg/gg-core]\npath=decoy\nbranch=evil\n[.gg/manifest]\npath=decoy\n[p]\npath=p'
+    assertEquals ".gg/gg-core .gg/manifest default p" "${gg_manifest[*]}"
+
+    for tool in .gg/gg-core .gg/manifest; do
+        assertEquals "$tool" "$(getProjectConfig "$tool" path)"
+        assertEquals "" "$(getProjectConfig "$tool" branch)"
+    done
+
+    assertEquals "main" "$(getProjectConfig p branch)"
 }

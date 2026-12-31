@@ -387,3 +387,298 @@ test_worksFromSubdirectory() {
     assertEquals 0 "$result" "$output"
     assertContains "$output" "*** alpha: dirty"
 }
+
+# A tag filter must not stop updates of the manifest and gg-core.
+test_filterStillUpdatesOwnRepositories() {
+    makeRemote alpha
+    makeRemote beta
+    setManifest "$(manifestEntry alpha)
+tags=red"
+    initGroup
+    gg sync > /dev/null 2>&1
+    printf 'filter.tags=red\n' > .gg/config
+    setManifest "$(manifestEntry alpha)
+tags=red
+
+$(manifestEntry beta)
+tags=red"
+
+    for command in sync pull; do
+        rm -rf beta
+        (cd .gg/manifest && git reset -q --hard HEAD~1)
+        run gg $command
+        assertEquals 0 "$result" "$output"
+        assertExists beta/file
+    done
+
+    # The other commands only use projects with the tag.
+    run gg status
+    assertNotContains "$output" ".gg/manifest"
+}
+
+test_filterWithoutMatchSaysSo() {
+    syncedGroup alpha
+
+    for command in sync status "run true"; do
+        # Word splitting is wanted for "run true".
+        # shellcheck disable=SC2086
+        GG_FILTER_TAGS=nosuch run gg $command
+        assertEquals 0 "$result" "$output"
+        assertContains "$output" "No project matches the tag filter: nosuch"
+    done
+
+    assertEquals "" "$(GG_FILTER_TAGS=nosuch gg status 2> /dev/null)"
+    # A manifest without projects has nothing to match.
+    setManifest ""
+    GG_FILTER_TAGS=nosuch run gg sync
+    assertNotContains "$output" "No project matches"
+}
+
+# Bug: without a manifest nothing worked, so a fixed one never arrived.
+test_missingManifestCanBeFixedWithSync() {
+    local command
+
+    syncedGroup alpha
+
+    for command in sync pull; do
+        (cd "$T/manifest-work" && git mv manifest.ini wrong.ini && git commit -q -m wrong && git push -q origin master 2> /dev/null)
+        run gg $command
+        assertEquals 1 "$result" "$output"
+        assertContains "$output" "Manifest file is missing."
+        (cd "$T/core" && echo "$command" > new && git add new && git commit -q -m new)
+        run gg $command
+        assertEquals 1 "$result" "$output"
+        assertEquals "$command" "$(cat .gg/gg-core/new)"
+
+        for other in status checkout "run touch $T/ran"; do
+            # Word splitting is wanted for "run touch".
+            # shellcheck disable=SC2086
+            run gg $other
+            assertEquals 1 "$result" "$output"
+            assertContains "$output" "then run: gg sync"
+        done
+
+        assertMissing "$T/ran"
+        run gg help
+        assertEquals 0 "$result" "$output"
+        assertContains "$output" "sync "
+        (cd "$T/manifest-work" && git mv wrong.ini manifest.ini && git commit -q -m right && git push -q origin master 2> /dev/null)
+        run gg $command
+        assertEquals 0 "$result" "$output"
+    done
+}
+
+# "gg run status" ran gg's own function with that name.
+test_runUsesProgramsNotFunctions() {
+    syncedGroup alpha
+    mkdir "$T/bin"
+    printf '#!/bin/sh\necho "program: $*"\n' > "$T/bin/status"
+    chmod 755 "$T/bin/status"
+    PATH=$T/bin:$PATH run gg run status "a b"
+    assertEquals 0 "$result" "$output"
+    assertContains "$output" "program: a b"
+}
+
+# The command must not run in the group's folder or in another repository.
+test_runNeedsCheckedOutProject() {
+    makeRemote alpha
+    setManifest "$(manifestEntry alpha)
+[nopath]
+remote=x"
+    initGroup
+    mkdir empty
+    run gg run sh -c 'echo "ran in $PWD"'
+    assertEquals 2 "$result" "$output"
+    assertContains "$output" "*** Project not checked out: alpha"
+    assertContains "$output" "*** No path set for nopath"
+    assertNotContains "$output" "ran in $PWD"$'\n'
+    mkdir alpha
+    run gg run sh -c 'echo "ran in $PWD"'
+    assertEquals 2 "$result" "$output"
+    assertNotContains "$output" "ran in $PWD/alpha"
+}
+
+# An empty folder is cloned into, like with "git clone". One with files is
+# not a repository and is left alone.
+test_emptyFolderIsNotCheckedOut() {
+    makeRemote alpha
+    makeRemote beta
+    setManifest "$(manifestEntry alpha)
+$(manifestEntry beta)"
+    initGroup
+    mkdir alpha beta
+    run gg status
+    assertEquals 0 "$result" "$output"
+    assertContains "$output" "*** alpha: Not checked out."
+    run gg checkout master
+    assertEquals 0 "$result" "$output"
+    assertContains "$output" "*** alpha not checked out: alpha"
+    echo mine > beta/file
+
+    for command in sync pull status checkout "run true"; do
+        # Word splitting is wanted for "run true".
+        # shellcheck disable=SC2086
+        GG_FILTER_TAGS='' run gg $command master
+        assertEquals 1 "$result" "$command: $output"
+        assertContains "$output" "*** Skipping beta because it is not a git repository: beta"
+    done
+
+    assertEquals alpha "$(cat alpha/file)"
+    assertEquals mine "$(cat beta/file)"
+}
+
+test_pullReportsFailures() {
+    makeRemote alpha
+    makeRemote beta
+    setManifest "$(manifestEntry alpha)
+$(manifestEntry beta)
+[noremote]
+path=noremote
+
+[nopath]
+remote=x"
+    initGroup
+    run gg pull
+    assertEquals 0 "$result" "$output"
+    assertContains "$output" "*** No remote set for noremote"
+    assertContains "$output" "*** No path set for nopath"
+    mv "$T/remotes/alpha.git" "$T/remotes/moved.git"
+    run gg pull
+    assertEquals 1 "$result" "$output"
+    # Failures of gg's own repositories count too.
+    mv "$T/core" "$T/core-moved"
+    run gg pull
+    assertEquals 2 "$result" "$output"
+    run gg sync
+    assertEquals 2 "$result" "$output"
+}
+
+# Status 2 for one failed project must not count twice.
+test_syncAddsFailures() {
+    syncedGroup alpha beta gamma
+    mv "$T/core" "$T/core-moved"
+    mv "$T/remotes/alpha.git" "$T/remotes/moved.git"
+    commitIn beta file mine
+    pushToRemote beta file theirs
+    run gg sync
+    assertEquals 3 "$result" "$output"
+}
+
+test_checkoutSoftErrorsAndFailures() {
+    makeRemote alpha develop
+    makeRemote beta
+    git init -q --bare "$T/remotes/empty.git"
+    setManifest "$(manifestEntry alpha)
+$(manifestEntry beta)
+$(manifestEntry empty)
+[nopath]
+remote=x"
+    initGroup
+    gg sync > /dev/null 2>&1
+    rm -rf beta
+    run gg checkout develop
+    assertEquals 0 "$result" "$output"
+    assertContains "$output" "*** No path set for nopath"
+    assertContains "$output" "*** beta not checked out: beta"
+    assertContains "$output" "*** empty not on a commit: empty"
+    # A missing branch is a failure.
+    run gg checkout nosuch
+    assertEquals 1 "$result" "$output"
+}
+
+# Bug: with a name that is a file and not a branch, git restored the file and
+# discarded the changes in it.
+test_checkoutKeepsChangedFiles() {
+    makeRemote alpha docs
+    setManifest "$(manifestEntry alpha)
+branch=."
+    initGroup
+    git clone -q "$T/remotes/alpha.git" alpha 2> /dev/null
+    echo work > alpha/file
+
+    for name in file .; do
+        run gg checkout "$name"
+        assertEquals 1 "$result" "$output"
+        assertEquals work "$(cat alpha/file)"
+    done
+
+    run gg checkout
+    assertEquals 1 "$result" "$output"
+    assertEquals work "$(cat alpha/file)"
+    # A branch wins over a folder with the same name.
+    mkdir alpha/docs
+    commitIn alpha docs/file one
+    run gg checkout docs
+    assertEquals 0 "$result" "$output"
+    assertEquals docs "$(cd alpha && git symbolic-ref --short HEAD)"
+}
+
+# Bug: "clean" was found by reading git's English text.
+test_statusWithOtherGitSettings() {
+    makeRemote alpha
+    setManifest "$(manifestEntry alpha)
+branch=master"
+    initGroup
+    gg sync > /dev/null 2>&1
+    git config --global status.short true
+    git config --global status.branch true
+    git config --global color.ui always
+    git config --global column.ui always
+    run gg status
+    assertEquals 0 "$result" "$output"
+    assertContains "$output" "*** alpha: clean"
+    assertNotContains "$output" "On branch"
+    touch alpha/untracked
+    run gg status
+    assertContains "$output" "*** alpha: dirty"
+    # The user may choose to not see untracked files.
+    git config --global status.showUntrackedFiles no
+    run gg status
+    assertContains "$output" "*** alpha: clean"
+    (cd alpha && git checkout -q --detach)
+    run gg status
+    assertContains "$output" "Not on a branch instead of on 'master'"
+}
+
+test_statusReportsGitErrors() {
+    syncedGroup alpha beta
+    echo broken > alpha/.git/index
+    run gg status
+    assertEquals 1 "$result" "$output"
+    assertContains "$output" "*** alpha: git status failed."
+    assertContains "$output" "*** beta: clean"
+}
+
+# Bug: the inner project was cloned first, and then the outer one could not
+# be cloned into that folder.
+test_syncNestedProjectsInAnyOrder() {
+    makeRemote outer
+    makeRemote inner
+    setManifest "$(manifestEntry inner a/b)
+$(manifestEntry outer a)"
+    initGroup
+    # While the outer one can not be cloned, the inner one waits.
+    mv "$T/remotes/outer.git" "$T/remotes/moved.git"
+    run gg sync
+    assertEquals 2 "$result" "$output"
+    assertContains "$output" "*** Not cloning inner because the project around it is missing: a/"
+    assertMissing a
+    mv "$T/remotes/moved.git" "$T/remotes/outer.git"
+    run gg sync
+    assertEquals 0 "$result" "$output"
+    assertEquals outer "$(cat a/file)"
+    assertEquals inner "$(cat a/b/file)"
+}
+
+test_syncRefusesSamePath() {
+    makeRemote alpha
+    makeRemote beta
+    setManifest "$(manifestEntry alpha same)
+$(manifestEntry beta ./same/)"
+    initGroup
+    run gg sync
+    assertEquals 2 "$result" "$output"
+    assertContains "$output" "*** Refusing alpha because beta has the same path"
+    assertContains "$output" "*** Refusing beta because alpha has the same path"
+    assertMissing same
+}

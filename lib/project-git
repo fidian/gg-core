@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Runs git for a project. The "ext" and "fd" remote helpers are turned off,
+# also for submodules. "ext::" URLs run commands. Git already blocks "ext" by
+# default, but this keeps it blocked even if the user's git config allows it.
+#
+# Use this for everything that may talk to a remote.
+#
+# $@ - Arguments for git.
+#
+# Returns git's return code.
+projectGit() {
+    git -c protocol.ext.allow=never -c protocol.fd.allow=never "$@"
+}

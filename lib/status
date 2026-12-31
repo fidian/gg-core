@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Shows a message. This is the same as in the gg loader since 1.1.0 and
+# replaces an older loader's.
+#
+# $@ - The message.
+#
+# Returns nothing.
+status() {
+    local IFS=" "
+
+    safeText "*** $*"
+}
+
+
+# Writes a line of text. Names, paths and branches come from the manifest, so
+# control characters, which could change what the terminal shows, are replaced.
+#
+# $1 - The text.
+#
+# Returns nothing.
+safeText() {
+    printf '%s\n' "${1//[[:cntrl:]]/?}"
+}

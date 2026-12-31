@@ -170,3 +170,148 @@ branch=\`touch $T/pwned2\`"
     assertMissing "$T/pwned1"
     assertMissing "$T/pwned2"
 }
+
+# "fd::" is another remote helper that must stay off.
+test_manifestRemoteFdProtocolBlocked() {
+    git config --global protocol.allow always
+    setManifest "[evil]
+remote=fd::9
+path=evil"
+    initGroup
+    run gg sync
+    assertEquals 1 "$result" "$output"
+    assertContains "$output" "transport 'fd' not allowed"
+}
+
+# Bug: in a folder without its own repository, git used the one around the
+# group. sync pushed its commits and checkout switched its branch.
+test_enclosingRepositoryIsNotUsed() {
+    makeRemote alpha
+    makeRemote outer develop
+    git clone -q "$T/remotes/outer.git" outer 2> /dev/null
+    commitIn outer private secret
+    setManifest "$(manifestEntry alpha)"
+    makeCoreRepo
+    gg init "$T/manifest.git" outer/group > /dev/null 2>&1
+    cd outer/group || fail "cd"
+    mkdir alpha
+    touch alpha/file
+
+    for command in sync pull status "checkout develop" "run touch ran"; do
+        # Word splitting is wanted for the arguments.
+        # shellcheck disable=SC2086
+        run gg $command
+        assertEquals 1 "$result" "$command: $output"
+    done
+
+    assertEquals "first commit of outer" "$(git --git-dir="$T/remotes/outer.git" log --format=%s master)"
+    assertEquals master "$(git symbolic-ref --short HEAD)"
+    assertMissing alpha/ran
+}
+
+# Bug: a project can contain a folder that is laid out like a bare
+# repository. git used its config, which can run commands.
+test_folderLikeBareRepositoryIsNotUsed() {
+    makeRemote alpha
+    mkdir -p work-alpha/sub/refs/heads work-alpha/sub/objects
+    touch work-alpha/sub/refs/heads/keep work-alpha/sub/objects/keep
+    echo "ref: refs/heads/master" > work-alpha/sub/HEAD
+    cat > work-alpha/sub/config <<EOF
+[core]
+    repositoryformatversion = 0
+    bare = false
+    worktree = .
+    fsmonitor = "touch $T/pwned; false"
+    sshCommand = "touch $T/pwned; false"
+[remote "origin"]
+    url = x@localhost:y
+    fetch = +refs/heads/*:refs/remotes/origin/*
+[branch "master"]
+    remote = origin
+    merge = refs/heads/master
+EOF
+    (cd work-alpha && git add . && git commit -q -m sub && git push -q origin master 2> /dev/null)
+    # Without the check, git does run these commands.
+    (cd work-alpha/sub && git fetch > /dev/null 2>&1)
+    assertExists "$T/pwned"
+    rm "$T/pwned"
+    setManifest "$(manifestEntry alpha)
+[evil]
+remote=$T/remotes/alpha.git
+path=alpha/sub"
+    initGroup
+
+    for command in sync pull status "checkout x" "run git status"; do
+        # Word splitting is wanted for the arguments.
+        # shellcheck disable=SC2086
+        run gg $command
+        assertContains "$output" "Skipping evil because it is not a git repository"
+        assertMissing "$T/pwned"
+    done
+}
+
+# Bug: with a link committed in one project, another project could be cloned
+# outside the group while both were cloned at the same time.
+test_linksFromOtherProjectsAreRefused() {
+    makeRemote alpha
+    makeRemote beta
+    mkdir outside
+    (cd work-alpha && ln -s "$T/outside" link && git add link && git commit -q -m link && git push -q origin master 2> /dev/null)
+    setManifest "$(manifestEntry beta alpha/link/beta)
+$(manifestEntry alpha)"
+    initGroup
+    GG_PARALLEL_JOBS=4 run gg sync
+    assertEquals 1 "$result" "$output"
+    assertContains "$output" "*** Refusing unsafe path for beta: alpha/link/beta"
+    assertMissing "$T/outside/beta"
+}
+
+# The link may also appear after the path was read.
+test_linkAppearsAfterPathWasRead() {
+    loadCoreLibraries
+    makeRemote alpha
+    manifestParse "$(manifestEntry alpha link/alpha)"
+    mkdir outside
+    ln -s outside link
+    run projectClone alpha link/alpha
+    assertEquals 1 "$result" "$output"
+    assertMissing outside/alpha
+    git clone -q "$T/remotes/alpha.git" outside/alpha 2> /dev/null
+    run projectEnter alpha link/alpha
+    assertEquals 1 "$result" "$output"
+    assertContains "$output" "Refusing unsafe path for alpha"
+}
+
+# An older loader does not unset these.
+test_gitVariablesAndCdpathAreIgnored() {
+    makeRemote other
+    syncedGroup alpha
+    git clone -q "$T/remotes/other.git" "$T/cdpath/alpha" 2> /dev/null
+    commitIn "$T/cdpath/alpha" private secret
+    CDPATH=$T/cdpath GIT_DIR=$T/cdpath/alpha/.git GIT_WORK_TREE=$T/cdpath/alpha run gg sync
+    assertEquals 0 "$result" "$output"
+    assertEquals "first commit of other" "$(git --git-dir="$T/remotes/other.git" log --format=%s master)"
+    run bash -c 'CDPATH=x GIT_DIR=x; export CDPATH GIT_DIR; . "$GG_CORE_DIR/lib/environment"; echo "${CDPATH-}${GIT_DIR-}"'
+    assertEquals "" "$output"
+}
+
+test_terminalEscapesAreReplaced() {
+    setManifest "$(printf '[x\033]0;title\007]\nremote=x\npath=../\033[31m\n[y]\nremote=x\nbranch=\033[31m')"
+    initGroup
+    run gg status
+    assertNotContains "$output" $'\033'
+    assertNotContains "$output" $'\007'
+    assertContains "$output" "Refusing unsafe path for x?]0;title?: ../?[31m"
+}
+
+test_manifestCannotReplaceOwnRepositories() {
+    setManifest "[.gg/gg-core]
+path=decoy
+remote=$T/remotes/none.git"
+    initGroup
+    (cd "$T/core" && echo new > new && git add new && git commit -q -m new)
+    run gg sync
+    assertEquals 0 "$result" "$output"
+    assertExists .gg/gg-core/new
+    assertMissing decoy
+}

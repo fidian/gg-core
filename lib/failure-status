@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Writes the exit status for a number of failed projects: the number itself,
+# at most 254. An exit status can not be more than 255.
+#
+# $1 - Number of failures.
+failureStatus() {
+    if [[ "$1" -gt 254 ]]; then
+        echo 254
+    else
+        echo "$1"
+    fi
+}

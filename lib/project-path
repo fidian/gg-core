@@ -12,7 +12,9 @@
 # * Paths where an existing part is a symbolic link, such as "link/x" when
 #   "link" points outside the group. Symbolic links could lead anywhere.
 # * Paths starting with "-" (they could be read as options) or containing
-#   a backslash or a newline.
+#   a backslash, a colon or a control character.
+# * Names that Windows reads as something else: only dots and spaces, such as
+#   ".. ", and the short names of ".git" and ".gg", such as "GIT~1".
 #
 # Trailing dots and spaces are ignored when matching ".git" and ".gg"
 # (Windows ignores them). Empty and "." components ("a//b", "./a") are
@@ -52,10 +54,10 @@ getProjectPath() {
 #
 # Returns 0 when the path is safe, 1 otherwise.
 projectPathIsSafe() {
-    local checked component components oldIfs trimmed
+    local checked component components trimmed
 
     case "$2" in
-        "" | /* | -* | *\\* | [A-Za-z]:* | *$'\n'*)
+        "" | /* | -* | *\\* | *:* | *[[:cntrl:]]*)
             return 1
             ;;
     esac
@@ -65,20 +67,13 @@ projectPathIsSafe() {
         return 0
     fi
 
-    oldIfs=$IFS
-    IFS=/
-    read -r -a components <<< "$2"
-    IFS=$oldIfs
+    IFS=/ read -r -a components <<< "$2"
     checked=
 
     for component in "${components[@]}"; do
         case "$component" in
             "" | .)
                 continue
-                ;;
-
-            ..)
-                return 1
                 ;;
         esac
 
@@ -90,7 +85,7 @@ projectPathIsSafe() {
         done
 
         case "$trimmed" in
-            [.][gG][iI][tT] | [.][gG][gG])
+            "" | [.][gG][iI][tT] | [.][gG][gG] | [gG][iI][tT]~[0-9]* | [gG][gG]~[0-9]*)
                 return 1
                 ;;
         esac
@@ -111,6 +106,27 @@ projectPathIsSafe() {
     fi
 
     return 0
+}
+
+
+# Writes a path without empty and "." components and with a slash at the end,
+# so two paths to the same folder are equal and a folder's path is the start
+# of every path inside it.
+#
+# $1 - Path.
+projectPathClean() {
+    local clean component components
+
+    clean=
+    IFS=/ read -r -a components <<< "$1"
+
+    for component in ${components[@]+"${components[@]}"}; do
+        if [[ -n "$component" && "$component" != . ]]; then
+            clean=$clean$component/
+        fi
+    done
+
+    echo "$clean"
 }
 
 

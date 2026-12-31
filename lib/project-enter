@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# Changes to a project's folder. Every command that runs git or anything else
+# in a project uses this, in a subshell, so nothing runs in another folder.
+#
+# The folder must be the top of its own repository. Otherwise git would use
+# the repository around it (such as the user's home folder or another
+# project), or read the folder itself as a bare repository. A project can
+# contain a folder that is laid out as one, and its config can run commands.
+#
+# Naming ".git" with --git-dir makes git look only there. A project can not
+# contain a ".git", so after this check git's own search ends there too.
+#
+# $1 - Project name.
+# $2 - Path from getProjectPath.
+#
+# Returns 1 and shows a message when the folder can not be used.
+projectEnter() {
+    local top
+
+    # Checked again because another project may have added a symbolic link
+    # since getProjectPath.
+    if ! projectPathIsSafe "$1" "$2"; then
+        status "Refusing unsafe path for $1: $2"
+
+        return 1
+    fi
+
+    cd "./$2" || return 1
+    top=$(git --git-dir=.git rev-parse --show-toplevel 2> /dev/null) || top=
+
+    if [[ -z "$top" || ! "$top" -ef . ]]; then
+        status "Skipping $1 because it is not a git repository: $2"
+
+        return 1
+    fi
+}
+
+
+# Determines if a project is not cloned yet. An empty folder counts as not
+# cloned, the same as for "git clone".
+#
+# $1 - Path from getProjectPath.
+#
+# Returns 0 when there is no folder or it is empty, 1 otherwise.
+projectIsMissing() {
+    local contents
+
+    [[ -d "./$1" ]] || return 0
+
+    # A folder that can not be listed is not empty.
+    contents=$(ls -A "./$1" 2> /dev/null) && [[ -z "$contents" ]]
+}

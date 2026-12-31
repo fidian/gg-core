@@ -5,9 +5,10 @@ commandAdd checkout cmdCheckout
 cmdCheckoutHelp() {
     cat <<EOF
    checkout [BRANCH]  Checks out the specified branch. If the branch does not
-                      exist, git errors. If no branch is specified, the default
-                      branch for the repository is checked out. The manifest
-                      and gg-core repositories are not changed.
+                      exist, git errors and the repository counts as
+                      failed. If no branch is specified, the default branch
+                      for the repository is checked out. The manifest and
+                      gg-core repositories are not changed.
 EOF
 }
 
@@ -42,10 +43,11 @@ cmdCheckout() {
 # $2 - Project identifier.
 #
 # Returns true for success. Returns true when the following soft errors
-# happen: the project has no path, the project folder doesn't exist, the
-# project isn't checked out, when the repository does not have the
-# necessary branch, there was no branch specified and the default is empty.
-# Returns 1 when the path or the default branch is unsafe.
+# happen: the project has no path, the project isn't checked out, the
+# repository has no commits, or there was no branch specified and the default
+# is empty. Returns 1 when the path or the default branch is unsafe or the
+# folder is not a git repository. Returns git's return code when the
+# repository does not have the branch.
 cmdCheckoutEach() {
     local currentBranch currentRef branch path project
 
@@ -76,14 +78,14 @@ cmdCheckoutEach() {
         return 0
     fi
 
-    if [[ ! -d "$path" ]]; then
+    if projectIsMissing "$path"; then
         status "$project not checked out: $path"
 
         return 0
     fi
 
     (
-        cd "$path" || return 1
+        projectEnter "$project" "$path" || return 1
         currentRef="$(git rev-parse --short HEAD 2> /dev/null)"
 
         if [[ -z "$currentRef" ]]; then
@@ -102,7 +104,10 @@ cmdCheckoutEach() {
             status "Already on branch '$branch'"
         else
             status "Switching from '$currentRef' to '$branch'"
-            git checkout "$branch"
+
+            # Without "--", git would restore files when the name is a file
+            # or folder and not a branch, which discards changes in them.
+            projectGit checkout "$branch" --
         fi
     )
 }

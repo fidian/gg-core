@@ -26,17 +26,19 @@ cmdRun() {
     fi
 
     # Every argument is quoted, so the eval only defines the function.
+    # "command" skips the functions of gg, such as "status".
     printf -v quoted "%q " "$@"
-    eval "cmdRunEach() { cmdRunEachSetup \"\$1\" && $quoted; }"
+    eval "cmdRunEach() { cmdRunEachSetup \"\$1\" && command -- $quoted; }"
     projectForEach cmdRunEach
 }
 
 
-# Helper to do most of the work of cmdRunEach
+# Changes to the project's folder for cmdRunEach.
 #
 # $1 - Project identifier.
 #
-# Returns nothing useful.
+# Returns 1 when the command must not run, because the project has no path,
+# is not checked out or its folder can not be used.
 cmdRunEachSetup() {
     local path
 
@@ -48,10 +50,12 @@ cmdRunEachSetup() {
         return 1
     fi
 
-    cd "$path" || {
+    if projectIsMissing "$path"; then
         status "Project not checked out: $1"
-        return 1
-    }
 
+        return 1
+    fi
+
+    projectEnter "$1" "$path" || return 1
     status "Running in $1"
 }

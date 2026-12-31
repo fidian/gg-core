@@ -7,15 +7,17 @@
 # * A remote or branch starting with "-" is refused because git would read it
 #   as an option (such as "--upload-pack=COMMAND" or "--config=...").
 # * "--" separates options from the remote and path.
-# * The "ext" and "fd" remote helpers are turned off. "ext::" URLs run
-#   commands. Git already blocks "ext" by default, but this keeps it blocked
-#   even if the user's git config allows it.
+# * projectGit turns off remote helpers that run commands.
+#
+# projectForEach sets projectParentPath when this project goes inside another
+# project's folder. Without the parent, cloning this one would create its
+# folder, and git can not clone the parent into a folder with files.
 #
 # $1 - Project name.
 # $2 - Path, already checked with getProjectPath.
 #
-# Returns 0 when cloned, 1 when the remote or branch is refused, otherwise
-# git's return code.
+# Returns 0 when cloned, 1 when the remote, branch or path is refused or the
+# parent is missing, otherwise git's return code.
 projectClone() {
     local branch cmd remote
 
@@ -34,7 +36,21 @@ projectClone() {
         return 1
     fi
 
-    cmd=(git -c protocol.ext.allow=never -c protocol.fd.allow=never clone)
+    if [[ -n "${projectParentPath-}" ]] && projectIsMissing "$projectParentPath"; then
+        status "Not cloning $1 because the project around it is missing: $projectParentPath"
+
+        return 1
+    fi
+
+    # Checked again because another project may have added a symbolic link
+    # since getProjectPath.
+    if ! projectPathIsSafe "$1" "$2"; then
+        status "Refusing unsafe path for $1: $2"
+
+        return 1
+    fi
+
+    cmd=(projectGit clone)
 
     if [[ -z "$branch" ]]; then
         status "Cloning $1 into $2"

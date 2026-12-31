@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Runs a command for gg's own repositories first and then for the projects in
+# the manifest. gg-core and the manifest are loaded again in between, so new
+# projects and new commands are used right away (gg-core issue #1).
+#
+# $1 - The command, called with the project name.
+#
+# Returns the number of failed projects (at most 254).
+#
+# projectForEachSet is read by projectFilter (Bash variables are dynamically
+# scoped), which ShellCheck cannot see.
+# shellcheck disable=SC2034
+projectForEachToolsFirst() {
+    local failures projectForEachSet
+
+    failures=0
+    projectForEachSet=tools
+    projectForEach "$1" || failures=$?
+    reloadCore
+    projectForEachSet=projects
+    projectForEach "$1" || failures=$((failures + $?))
+
+    return "$(failureStatus "$failures")"
+}
+
+
+# Gets a project ready for an update: finds its path and clones it when it is
+# not there yet.
+#
+# $1 - Project name.
+#
+# Sets these variables of the caller:
+#
+#   path   - The project's path. Empty when there is nothing to do, because
+#            the project has no path or no remote. That is not an error.
+#   cloned - "true" when it was cloned now, "false" when it already existed.
+#
+# Returns 1 when the path, remote or branch is unsafe, or git's return code
+# when it can not be cloned.
+# shellcheck disable=SC2034
+projectCloneMissing() {
+    cloned=false
+    path=$(getProjectPath "$1") || return 1
+
+    if [[ -z "$path" ]]; then
+        status "No path set for $1"
+
+        return 0
+    fi
+
+    if ! projectIsMissing "$path"; then
+        return 0
+    fi
+
+    if [[ -z "$(getProjectConfig "$1" remote)" ]]; then
+        status "No remote set for $1"
+        path=
+
+        return 0
+    fi
+
+    projectClone "$1" "$path" || return
+    cloned=true
+}

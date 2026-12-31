@@ -7,6 +7,10 @@
 # * "projects" - only the projects in the manifest.
 # * "tools" - only gg's own repositories (.gg/gg-core and .gg/manifest).
 #
+# The tag filter does not apply to "tools": "gg sync" and "gg pull" always
+# update gg's own repositories. With "all", a filter leaves them out because
+# they have no tags.
+#
 # $1 - The project name
 #
 # Returns 0 (success) when we should run the command, any other value otherwise.
@@ -22,15 +26,26 @@ projectFilter() {
     fi
 
     if projectIsTool "$1"; then
-        if [[ "${projectForEachSet-all}" == "projects" ]]; then
-            return 1
-        fi
+        case "${projectForEachSet-all}" in
+            projects)
+                return 1
+                ;;
+
+            tools)
+                return 0
+                ;;
+
+            *)
+                [[ -z "$(projectFilterTags)" ]]
+
+                return
+                ;;
+        esac
     elif [[ "${projectForEachSet-all}" == "tools" ]]; then
         return 1
     fi
 
-    filterTags=$(getConfig filter.tags '')
-    filterTags=${GG_FILTER_TAGS-$filterTags}
+    filterTags=$(projectFilterTags)
 
     # Exclude projects that don't have the necessary tags
     if [[ -n "$filterTags" ]]; then
@@ -50,4 +65,14 @@ projectFilter() {
     fi
 
     return 0
+}
+
+
+# Writes the tag filter from GG_FILTER_TAGS or the filter.tags setting. It is
+# empty when there is no filter.
+projectFilterTags() {
+    local filterTags
+
+    filterTags=$(getConfig filter.tags '')
+    echo "${GG_FILTER_TAGS-$filterTags}"
 }
