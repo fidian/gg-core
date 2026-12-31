@@ -97,7 +97,9 @@ projectForEach() {
 
 
 # Finds out which projects are inside other projects, for projectForEach.
-# Uses its "names" and sets these arrays, with an entry for each name:
+# Projects around others count even when the tag filter leaves them out.
+#
+# Uses "names" and sets these arrays, with an entry for each name:
 #
 #   levels  - Number of projects around this one.
 #   parents - Path of the closest project around this one, or empty.
@@ -105,7 +107,7 @@ projectForEach() {
 #
 # shellcheck disable=SC2034
 projectForEachNesting() {
-    local around depth i line lines open openIndex path
+    local around depth i line lines open openIndex path project selected
 
     levels=()
     parents=()
@@ -113,22 +115,34 @@ projectForEachNesting() {
     lines=
     i=0
 
-    while [[ "$i" -lt "${#names[@]}" ]]; do
-        levels[i]=0
-        parents[i]=
-        sameAs[i]=
-        path=$(projectPathClean "$(getProjectConfig "${names[i]}" path)")
+    for project in "${gg_manifest[@]}"; do
+        # "names" has some of these projects, in the same order.
+        selected=
+
+        if [[ "$i" -lt "${#names[@]}" && "${names[i]}" == "$project" ]]; then
+            selected=$i
+            levels[i]=0
+            parents[i]=
+            sameAs[i]=
+            i=$((i + 1))
+        fi
+
+        # Nothing is inside gg's own repositories.
+        if projectIsTool "$project" || [[ "${projectForEachSet-all}" == tools ]]; then
+            continue
+        fi
+
+        path=$(projectPathClean "$(getProjectConfig "$project" path)")
 
         # The project's own job reports a missing or unsafe path.
         if [[ -n "$path" && "$path" != *[[:cntrl:]]* ]]; then
-            lines="$lines$path"$'\t'"$i"$'\n'
+            lines="$lines$path"$'\t'"$selected"$'\n'
         fi
-
-        i=$((i + 1))
     done
 
     # Sorted, a folder comes right before everything inside it. "open" has the
-    # projects around the current line, from the outside in.
+    # projects around the current line, from the outside in, and "openIndex"
+    # their places in "names", empty for those that are left out.
     depth=0
     open=()
     openIndex=()
@@ -142,20 +156,27 @@ projectForEachNesting() {
             depth=$((depth - 1))
         done
 
-        if [[ "$depth" -gt 0 ]]; then
+        if [[ "$depth" -gt 0 && "$path" == "${open[depth - 1]}" ]]; then
             around=${openIndex[depth - 1]}
 
-            if [[ "$path" == "${open[depth - 1]}" ]]; then
+            if [[ -z "$i" ]]; then
+                continue
+            elif [[ -n "$around" ]]; then
                 levels[i]=${levels[around]}
                 sameAs[i]=${names[around]}
                 sameAs[around]=${names[i]}
                 continue
             fi
 
-            parents[i]=${open[depth - 1]}
+            # This one takes the place of a project that is left out.
+            depth=$((depth - 1))
         fi
 
-        levels[i]=$depth
+        if [[ -n "$i" ]]; then
+            levels[i]=$depth
+            [[ "$depth" -eq 0 ]] || parents[i]=${open[depth - 1]}
+        fi
+
         open[depth]=$path
         openIndex[depth]=$i
         depth=$((depth + 1))

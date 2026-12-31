@@ -670,6 +670,31 @@ $(manifestEntry outer a)"
     assertEquals inner "$(cat a/b/file)"
 }
 
+# Bug: with a filter for the inner project only, it was cloned first. Then the
+# outer one could never be cloned.
+test_filteredNestedProjectWaitsForOuter() {
+    makeRemote outer
+    makeRemote inner
+    setManifest "[inner]
+remote=$T/remotes/inner.git
+path=a/b
+tags=in
+[outer]
+remote=$T/remotes/outer.git
+path=a"
+    initGroup
+    GG_FILTER_TAGS=in run gg sync
+    assertEquals 1 "$result" "$output"
+    assertContains "$output" "*** Not cloning inner because the project around it is missing: a/"
+    assertMissing a
+    run gg sync
+    assertEquals 0 "$result" "$output"
+    rm -rf a/b
+    GG_FILTER_TAGS=in run gg sync
+    assertEquals 0 "$result" "$output"
+    assertEquals inner "$(cat a/b/file)"
+}
+
 test_syncRefusesSamePath() {
     makeRemote alpha
     makeRemote beta

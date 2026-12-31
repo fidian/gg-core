@@ -475,6 +475,21 @@ test_projectForEachRunsParentsFirst() {
     assertEquals "parent in [],child in [a/],deep in [a/b/]" "$(sed -n '3,$p' "$T/out" | tr '\n' , | sed 's/,$//')"
 }
 
+# Projects that the filter leaves out still count as parents. One of two
+# projects with the same path can be left out.
+test_projectForEachNestingWithFilter() {
+    loadCoreLibraries
+    manifestParse $'[deep]\npath=a/b/c\ntags=x\n[mid]\npath=a/b\n[mid2]\npath=a/b\ntags=x\n[top]\npath=a\n[top2]\npath=a'
+    eachCommand() {
+        echo "$1 in [$projectParentPath]"
+    }
+    GG_FILTER_TAGS=x
+    projectForEachSet=projects
+    run projectForEach eachCommand
+    assertEquals 0 "$result" "$output"
+    assertEquals "mid2 in [a/]"$'\n'"deep in [a/b/]" "$output"
+}
+
 test_projectForEachRefusesSamePath() {
     loadCoreLibraries
     manifestParse $'[one]\npath=same/x\n[other]\npath=other\n[two]\npath=./same//x/\n[three]\npath=same/x'
