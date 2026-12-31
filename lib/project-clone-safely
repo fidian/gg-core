@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
-# Clones to a temporary folder next to the destination and moves the project
-# to its place when it is complete. When gg is killed or the power fails,
-# there is no half-made project that later commands would trip over.
+# Clones to a temporary folder and moves the project to its place when it is
+# complete. When gg is killed or the power fails, there is no half-made project
+# that later commands would trip over.
+#
+# The temporary folder is next to the destination. For an existing empty folder
+# it is inside, so that folder keeps its permissions and it does not matter
+# whether gg may write around it or a disk is mounted there.
 #
 # Another gg or the user may use the destination at the same time. So this
-# never moves or deletes anything there, except for "rmdir", which only
-# removes an empty folder.
+# never replaces, moves or deletes anything there.
 #
 # A file in .gg/clones/ lists each temporary folder, so projectCloneCleanUp can
 # find and remove it later. Projects can not write there, so a project can not
@@ -25,10 +28,11 @@ projectCloneSafely() {
         parent=${destination%/*}
         shift
         mkdir -p "$parent" "$metaDir/clones" || return 1
+        [[ ! -d "$destination" ]] || parent=$destination
         record=$(mktemp "$metaDir/clones/XXXXXXXX") || return 1
         temp=$parent/.gg-clone.${record##*/}
 
-        # The clone has the name of the destination, see projectCloneFinish.
+        # The clone has the name of the destination, see projectCloneRename.
         clone=$temp/${destination##*/}
 
         # Written first, so there is never an unknown folder. The process is
@@ -40,6 +44,7 @@ projectCloneSafely() {
         # to delete.
         if ! printf '%s\n' "$(projectCloneOwner)" "$pid" "$temp" > "$record" || ! mkdir "$temp"; then
             rm -f "$record"
+            status "Not cloned because gg can not make a folder in ${parent#./}"
 
             return 1
         fi
@@ -47,41 +52,72 @@ projectCloneSafely() {
         # Also after Control-C.
         trap 'rm -rf "$temp" && rm -f "$record"' EXIT
         "$@" "$clone" || return
-        projectCloneFinish "$clone" "$destination"
+
+        # Another project may have added a symbolic link.
+        if ! projectPathIsSafe "" "$destination"; then
+            status "Not cloned because its path is unsafe now: ${destination#./}"
+
+            return 1
+        fi
+
+        if [[ -d "$destination" ]]; then
+            projectCloneFill "$clone" "$destination"
+        else
+            projectCloneRename "$clone" "$destination"
+        fi
     )
 }
 
 
-# Moves a complete clone to its place.
+# Moves a complete clone to its place, where nothing was before.
 #
 # $1 - The clone. The last part of its path is the same as for $2.
-# $2 - Destination: missing or an empty folder, unless something was added
-#      while git was cloning.
+# $2 - Destination.
 #
 # Returns 0 when the project is there, also when another gg was faster.
-projectCloneFinish() {
-    # Another project may have added a symbolic link.
-    if ! projectPathIsSafe "" "$2"; then
-        status "Not cloned because its path is unsafe now: ${2#./}"
-
-        return 1
-    fi
-
+projectCloneRename() {
     # The target is the folder around the destination. With the destination
     # itself, "mv" would put the clone inside a folder that was just made
     # there. This way it fails, unless that folder is empty.
-    if [[ ! -d "$2" ]] || rmdir "$2" 2> /dev/null; then
-        if mv -f "$1" "${2%/*}/" 2> /dev/null; then
-            return 0
-        fi
-    elif projectIsMissing "$2"; then
-        # An empty folder that can not be removed is probably where a disk is
-        # mounted. Neither command replaces files.
-        mv "$1/.git" "$2/" && (cd "$2" && git --git-dir=.git --work-tree=. checkout-index --all)
+    mv -f "$1" "${2%/*}/" 2> /dev/null || projectCloneIsThere "$1" "$2"
+}
+
+
+# Puts a complete clone into an existing folder, which stays as it is.
+#
+# When gg is killed between the two steps, some files are missing. The clone is
+# in the temporary folder then, without its .git, and that is how
+# projectCloneCleanUp knows that it has to do the second step.
+#
+# $1 - The clone.
+# $2 - Destination: an empty folder, unless something was added while git was
+#      cloning.
+#
+# Returns 0 when the project is there, also when another gg was faster.
+projectCloneFill() {
+    # This "mv" fails when there is a .git with anything in it.
+    if ! projectIsMissing "$2" || ! mv "$1/.git" "$2/" 2> /dev/null; then
+        projectCloneIsThere "$1" "$2"
 
         return
     fi
 
+    # This does not replace files.
+    if ! (cd "$2" && git --git-dir=.git --work-tree=. checkout-index --all); then
+        status "Cloned, but not over the files that were added at the same time: ${2#./}"
+
+        return 1
+    fi
+}
+
+
+# Finds out why a clone could not be moved to its place and shows it.
+#
+# $1 - The clone.
+# $2 - Destination.
+#
+# Returns 0 when another gg was faster, 1 otherwise.
+projectCloneIsThere() {
     if projectCloneIsSame "$1" "$2"; then
         status "Another program cloned it at the same time: ${2#./}"
 
@@ -142,6 +178,7 @@ projectCloneCleanUp() {
         elif [[ -e "$temp" ]]; then
             if [[ "$owner" == "$(projectCloneOwner)" && "${temp##*/}" == ".gg-clone.${record##*/}" ]] &&
                 ! projectCloneIsRunning "$pid" && projectPathIsSafe "" "$temp"; then
+                projectCloneComplete "$temp"
                 status "Removing an unfinished clone: ${temp#./}"
                 rm -rf "$temp" && rm -f "$record"
             else
@@ -150,6 +187,24 @@ projectCloneCleanUp() {
             fi
         fi
     done
+}
+
+
+# Does the second step of projectCloneFill when gg was killed before or during
+# it. Only files that are missing are written.
+#
+# $1 - Temporary folder of that gg.
+projectCloneComplete() {
+    local clone name
+
+    name=$(ls -A "$1") || return 0
+    clone=$1/$name
+
+    # Without its .git, but with files: that .git is in the project now.
+    if [[ -n "$name" && "${1%/*}" == */"$name" && -d "$clone" && ! -e "$clone/.git" && -n "$(ls -A "$clone")" && -d "$1/../.git" ]]; then
+        status "Completing the clone: $(projectPathClean "${1%/*}")"
+        (cd "$1/.." && git --git-dir=.git --work-tree=. checkout-index --all --quiet) || :
+    fi
 }
 
 

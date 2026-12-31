@@ -853,6 +853,9 @@ test_twoSyncsAtOnce() {
     shim git 'case "$*" in *clone*) sleep 0.$(($$ % 5));; esac'
 
     for round in 1 2 3 4; do
+        # Also with existing folders.
+        [[ "$round" -lt 3 ]] || mkdir -m 700 a b c d e f
+
         # Fetching in the same repository at the same time can fail, because
         # git locks it. So this does not check the exit status.
         PATH="$T/bin:$PATH" gg sync > "$T/first" 2>&1 &
@@ -866,6 +869,7 @@ test_twoSyncsAtOnce() {
         for name in *; do
             assertEquals alpha "$(cat "$name/file")"
             assertEquals .git$'\n'file "$(ls -A "$name")"
+            [[ "$round" -lt 3 ]] || assertContains "$(ls -ld "$name")" "drwx------"
             assertEquals "" "$(cd "$name" && git status --porcelain)"
         done
 
@@ -883,16 +887,18 @@ test_syncKeepsFilesSavedWhileCloning() {
     setManifest "$(manifestEntry alpha)"
     initGroup
 
-    for program in mktemp git rmdir mv; do
+    for program in mktemp git mv; do
         for before in "" empty; do
             rm -rf alpha "${T:?}/bin"
             [[ -z "$before" ]] || mkdir alpha
-            shim "$program" 'case "$0 $*" in *git*clone* | *mktemp* | *rmdir* | */mv*) mkdir -p "$GROUP/alpha"; echo precious > "$GROUP/alpha/notes";; esac'
+            shim "$program" 'case "$0 $*" in *git*clone* | *mktemp* | */mv*) mkdir -p "$GROUP/alpha"; echo precious > "$GROUP/alpha/notes";; esac'
             PATH="$T/bin:$PATH" run gg sync
 
-            # "rmdir" only runs for an existing folder.
-            if [[ "$program$before" == rmdir ]]; then
+            # Only just before the end, the clone and the file can be together.
+            if [[ "$program$before" == mvempty ]]; then
                 assertEquals 0 "$result" "$output"
+                assertEquals precious "$(cat alpha/notes)"
+                assertEquals alpha "$(cat alpha/file)"
                 continue
             fi
 
@@ -924,34 +930,104 @@ test_syncKeepsFilesSavedWhileCloning() {
     assertEquals .gg "$(ls -A)"
 }
 
-# A folder where a disk is mounted can not be removed or replaced.
-test_syncClonesIntoMountedFolder() {
+# Bug: the user's folder was replaced, so its permissions were lost.
+test_syncClonesIntoExistingFolder() {
     makeRemote alpha
+    makeRemote beta
+    setManifest "$(manifestEntry alpha d/alpha)
+$(manifestEntry beta)"
+    initGroup
+    mkdir -p d/alpha beta
+    chmod 700 d/alpha
+    chmod 2770 beta
+    # gg may not write around it.
+    chmod 555 d
+    run gg sync
+    chmod 755 d
+    assertEquals 0 "$result" "$output"
+    assertEquals alpha "$(cat d/alpha/file)"
+    assertContains "$(ls -ld d/alpha)" "drwx------"
+    assertContains "$(ls -ld beta)" "drwxrws---"
+    # Everything in it gets the group of the folder.
+    assertContains "$(ls -ld beta/.git)" "s"
+    assertEquals "" "$(cd d/alpha && git status --porcelain)"
+    assertEquals .git$'\n'file "$(ls -A d/alpha)"
+    assertEquals "" "$(ls -A .gg/clones)"
+    # A file that is saved at the last moment stays.
+    rm -rf beta
+    mkdir beta
+    shim mv 'echo precious > "$GROUP/beta/file"'
+    PATH="$T/bin:$PATH" run gg sync
+    assertEquals 1 "$result" "$output"
+    assertContains "$output" "*** Cloned, but not over the files that were added at the same time: beta"
+    assertEquals precious "$(cat beta/file)"
+    # The same when cloning fails.
+    rm -rf beta "$T/bin/mv" "$T/remotes/beta.git"
+    mkdir beta
+    shim git 'case "$*" in *clone*) echo precious > "$GROUP/beta/notes";; esac'
+    PATH="$T/bin:$PATH" run gg sync
+    assertEquals 1 "$result" "$output"
+    assertEquals notes "$(ls -A beta)"
+}
+
+test_syncExplainsUnwritableFolder() {
+    if [[ "$(id -u)" -eq 0 ]]; then
+        echo "SKIP: root can write everywhere"
+
+        return 0
+    fi
+
+    makeRemote alpha
+    setManifest "$(manifestEntry alpha d/alpha)"
+    initGroup
+    mkdir d
+    chmod 555 d
+    run gg sync
+    chmod 755 d
+    assertEquals 1 "$result" "$output"
+    assertContains "$output" "*** Not cloned because gg can not make a folder in d"
+    assertEquals "" "$(ls -A .gg/clones)"
+}
+
+# With an existing folder there are two steps. The next sync does the second
+# one when gg was killed in between.
+test_syncCompletesKilledClone() {
+    local i pid temp
+
+    makeRemote alpha
+    (cd work-alpha && echo two > two && git add two && git commit -q -m two && git push -q origin master 2> /dev/null)
     setManifest "$(manifestEntry alpha)"
     initGroup
     mkdir alpha
-    chmod 700 alpha
-    shim rmdir 'exit 1'
-    PATH="$T/bin:$PATH" run gg sync
+    shim git 'case "$*" in *"checkout-index --all"*) touch "$GROUP/../started"; exec sleep 60;; esac'
+    set -m
+    PATH="$T/bin:$PATH" gg sync > "$T/blocked.log" 2>&1 &
+    pid=$!
+    set +m
+
+    for i in $(seq 1 100); do
+        [[ ! -e "$T/started" ]] || break
+        sleep 0.1
+    done
+
+    temp=$(echo alpha/.gg-clone.*)
+    assertExists "$temp"
+    assertMissing alpha/file
+    # While that gg is running, another one leaves it alone.
+    run gg sync
     assertEquals 0 "$result" "$output"
+    assertContains "$output" "another gg may be using: $temp"
+    assertMissing alpha/file
+    kill -9 -- "-$pid"
+    wait "$pid" 2> /dev/null || true
+    echo precious > alpha/two
+    run gg sync
+    assertEquals 0 "$result" "$output"
+    assertContains "$output" "*** Completing the clone: alpha/"
     assertEquals alpha "$(cat alpha/file)"
-    assertContains "$(ls -ld alpha)" "drwx------"
-    assertEquals "" "$(cd alpha && git status --porcelain)"
-    assertEquals ".gg alpha" "$(listFolder)"
-    # A file that is saved at the last moment stays.
-    rm -rf alpha
-    mkdir alpha
-    shim mv 'echo precious > "$GROUP/alpha/file"'
-    PATH="$T/bin:$PATH" run gg sync
-    assertEquals 1 "$result" "$output"
-    assertEquals precious "$(cat alpha/file)"
-    # The same when cloning fails.
-    rm -rf alpha "$T/bin/mv" "$T/remotes/alpha.git"
-    mkdir alpha
-    shim git 'case "$*" in *clone*) echo precious > "$GROUP/alpha/notes";; esac'
-    PATH="$T/bin:$PATH" run gg sync
-    assertEquals 1 "$result" "$output"
-    assertEquals precious "$(cat alpha/notes)"
+    assertEquals precious "$(cat alpha/two)"
+    assertEquals .git$'\n'file$'\n'two "$(ls -A alpha)"
+    assertEquals "" "$(ls -A .gg/clones)"
 }
 
 # A link would lead the clone to a folder outside of the group.
@@ -1038,6 +1114,8 @@ $(manifestEntry existing)"
     run gg sync
     assertEquals 1 "$result" "$output"
     assertExists existing/file
+    # Also after cloning into it.
+    assertContains "$(ls -ld existing)" "drwx------"
 }
 
 # "gg status" shows how far a branch is from its upstream branch, without

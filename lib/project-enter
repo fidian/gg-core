@@ -43,17 +43,32 @@ projectEnter() {
 
 
 # Determines if a project is not cloned yet. An empty folder counts as not
-# cloned, the same as for "git clone". A file does not: projectEnter reports it.
+# cloned, the same as for "git clone", also while another gg is cloning into it
+# (see projectCloneSafely). A file does not: projectEnter reports it.
 #
 # $1 - Path from getProjectPath.
 #
 # Returns 0 when there is nothing or an empty folder, 1 otherwise.
 projectIsMissing() {
-    local contents
+    local contents name
 
     [[ -e "./$1" || -L "./$1" ]] || return 0
     [[ -d "./$1" ]] || return 1
 
     # A folder that can not be listed is not empty.
-    contents=$(ls -A "./$1" 2> /dev/null) && [[ -z "$contents" ]]
+    contents=$(ls -A "./$1" 2> /dev/null) || return 1
+
+    while IFS= read -r name; do
+        [[ -z "$name" || "$name" == .gg-clone.* ]] || return 1
+    done <<< "$contents"
+}
+
+
+# Determines if a project only names a folder: it has no remote and is not a
+# repository. It may be there because other projects are inside.
+#
+# $1 - Project name.
+# $2 - Path from getProjectPath.
+projectIsOnlyFolder() {
+    [[ ! -e "./$2/.git" && ! -f "./$2" && -z "$(getProjectConfig "$1" remote)" ]]
 }
